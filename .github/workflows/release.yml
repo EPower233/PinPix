@@ -1,0 +1,164 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.0.0)'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  source-tarball:
+    name: Source Tarball
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+          else
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+      - name: Create source tarball
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="pinpix-${VER}/" -o "dist/pinpix-${VER}.tar.gz" HEAD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-source
+          path: dist/pinpix-*.tar.gz
+
+  build-deb:
+    name: Build DEB (${{ matrix.distro }})
+    needs: source-tarball
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian13
+            image: debian:trixie
+          - distro: ubuntu2604
+            image: ubuntu:26.04
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Debian packaging dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates debhelper devscripts dpkg-dev build-essential cmake ninja-build pkgconf \
+            qt6-base-dev qt6-declarative-dev qt6-wayland-dev qt6-image-formats-plugins \
+            libzxing-dev zlib1g-dev libpipewire-0.3-dev \
+            libkf6globalaccel-dev libkf6statusnotifieritem-dev liblayershellqtinterface-dev \
+            libxcb1-dev libxcb-shm0-dev libxcb-ewmh-dev \
+            dbus-daemon nodejs ffmpeg tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim \
+            fonts-dejavu-core fonts-noto-cjk wl-clipboard xclip
+      - name: Build .deb package
+        run: |
+          cp -r packaging/debian debian
+          dpkg-buildpackage -us -uc -b -j4
+          mkdir -p dist
+          for f in ../pinpix_*.deb; do
+            base="$(basename "$f" .deb)"
+            mv "$f" "dist/${base}_${{ matrix.distro }}.deb"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-deb-${{ matrix.distro }}
+          path: dist/*.deb
+
+  build-rpm:
+    name: Build Fedora (.rpm)
+    needs: source-tarball
+    runs-on: ubuntu-24.04
+    container:
+      image: fedora:42
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-source
+          path: dist
+      - name: Install RPM build dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            rpm-build gcc-c++ cmake ninja-build pkgconf-pkg-config desktop-file-utils \
+            qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwayland-devel qt6-qtimageformats \
+            zlib-devel zxing-cpp-devel pipewire-devel \
+            kf6-kglobalaccel-devel kf6-kstatusnotifieritem-devel layer-shell-qt-devel \
+            libxcb-devel xcb-util-wm-devel \
+            dbus-daemon nodejs ffmpeg-free tesseract tesseract-langpack-eng \
+            tesseract-langpack-chi_sim google-noto-sans-cjk-fonts dejavu-sans-fonts
+      - name: Build .rpm package
+        run: |
+          VER="${{ needs.source-tarball.outputs.version }}"
+          mkdir -p ~/rpmbuild/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          cp "dist/pinpix-${VER}.tar.gz" ~/rpmbuild/SOURCES/
+          sed "s/^Version:.*/Version:        ${VER}/" packaging/pinpix.spec > ~/rpmbuild/SPECS/pinpix.spec
+          rpmbuild -bb ~/rpmbuild/SPECS/pinpix.spec --define "_smp_mflags -j4"
+          mkdir -p dist-rpm
+          find ~/rpmbuild/RPMS -name '*.rpm' ! -name '*-debug*' -exec cp {} dist-rpm/ \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-rpm
+          path: dist-rpm/*.rpm
+
+  build-appimage:
+    name: Build Portable AppImage
+    needs: source-tarball
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install AppImage build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl file desktop-file-utils \
+            build-essential cmake ninja-build pkgconf \
+            qt6-base-dev qmake6 qt6-declarative-dev qt6-wayland-dev qt6-wayland \
+            qt6-image-formats-plugins \
+            libzxing-dev zlib1g-dev libpipewire-0.3-dev \
+            libxcb1-dev libxcb-shm0-dev libxcb-ewmh-dev
+      - name: Build AppImage
+        run: |
+          chmod +x packaging/appimage/build-appimage.sh
+          JOBS=4 ./packaging/appimage/build-appimage.sh /tmp/pinpix-appimage dist-appimage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-appimage
+          path: dist-appimage/*.AppImage
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [source-tarball, build-deb, build-rpm, build-appimage]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

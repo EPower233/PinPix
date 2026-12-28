@@ -1,0 +1,8 @@
+pinpix (1.0.0-1) unstable; urgency=medium
+
+  * Initial public v1.0.0 release of PinPix.
+  * Wayland-first multi-desktop screenshot, annotation, pinning, offline AI OCR/vision,
+    scrolling capture, image stitching, JS scripting, and screen recording suite with
+    full X11 desktop support.
+
+ -- E_Power <64777601+EPower233@users.noreply.github.com>  Mon, 28 Dec 2026 13:00:00 +0800

@@ -1,0 +1,26 @@
+#!/usr/bin/make -f
+include /usr/share/dpkg/architecture.mk
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@ --buildsystem=cmake+ninja
+
+override_dh_auto_configure:
+	dh_auto_configure -- \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX=/usr
+
+override_dh_auto_test:
+	mkdir -p debian/tmp-home/runtime
+	chmod 700 debian/tmp-home debian/tmp-home/runtime
+	env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+		HOME=$(CURDIR)/debian/tmp-home \
+		XDG_RUNTIME_DIR=$(CURDIR)/debian/tmp-home/runtime \
+		XDG_CONFIG_HOME=$(CURDIR)/debian/tmp-home/.config \
+		XDG_DATA_HOME=$(CURDIR)/debian/tmp-home/.local/share \
+		XDG_CACHE_HOME=$(CURDIR)/debian/tmp-home/.cache \
+		QT_QPA_PLATFORM=offscreen \
+		ctest --test-dir obj-$(DEB_HOST_GNU_TYPE) --output-on-failure --timeout 120
+
+override_dh_dwz:
+	# GCC 15 / Clang DWARF-5 .debug_addr triggers dwz failure on Ubuntu 26.04 / Debian sid

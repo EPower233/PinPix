@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  architecture:
+    name: Architecture & Manifest Checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Clean Architecture invariants
+        run: python3 scripts/check-architecture.py
+
+      - name: Verify LF line endings
+        run: |
+          if git grep -I --files-with-matches $'\r' -- ':!*.png' ':!*.ico'; then
+            echo "ERROR: CRLF line endings detected in tracked text files." >&2
+            exit 1
+          fi
+
+  ubuntu:
+    name: Ubuntu 26.04 (${{ matrix.compiler }})
+    runs-on: ubuntu-24.04
+    container:
+      image: ubuntu:26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build and test dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates build-essential clang cmake ninja-build pkgconf \
+            desktop-file-utils \
+            qt6-base-dev qt6-declarative-dev qt6-wayland-dev qt6-image-formats-plugins \
+            libzxing-dev zlib1g-dev libpipewire-0.3-dev \
+            libxcb1-dev libxcb-shm0-dev libxcb-ewmh-dev \
+            dbus-daemon nodejs ffmpeg tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim \
+            fonts-dejavu-core fonts-noto-cjk wl-clipboard xclip
+
+      - name: Configure (${{ matrix.compiler }})
+        run: |
+          CXX_BIN=$( [ "${{ matrix.compiler }}" = "clang" ] && echo clang++ || echo g++ )
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_COMPILER="$CXX_BIN" \
+            -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wno-unused-parameter"
+
+      - name: Build
+        run: cmake --build build -j4
+
+      - name: Run unit tests
+        run: |
+          mkdir -p /tmp/pinpix-ci-home/runtime
+          chmod 700 /tmp/pinpix-ci-home /tmp/pinpix-ci-home/runtime
+          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+            HOME=/tmp/pinpix-ci-home \
+            XDG_RUNTIME_DIR=/tmp/pinpix-ci-home/runtime \
+            XDG_CONFIG_HOME=/tmp/pinpix-ci-home/.config \
+            XDG_DATA_HOME=/tmp/pinpix-ci-home/.local/share \
+            XDG_CACHE_HOME=/tmp/pinpix-ci-home/.cache \
+            QT_QPA_PLATFORM=offscreen \
+            ctest --test-dir build --output-on-failure --timeout 120
+
+  fedora:
+    name: Fedora 42 (${{ matrix.profile }})
+    runs-on: ubuntu-24.04
+    container:
+      image: fedora:42
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [full, pure-wayland]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Fedora dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc-c++ cmake ninja-build pkgconf-pkg-config desktop-file-utils \
+            qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwayland-devel qt6-qtimageformats \
+            zlib-devel zxing-cpp-devel pipewire-devel \
+            kf6-kglobalaccel-devel kf6-kstatusnotifieritem-devel layer-shell-qt-devel \
+            libxcb-devel xcb-util-wm-devel \
+            dbus-daemon nodejs ffmpeg-free tesseract tesseract-langpack-eng \
+            tesseract-langpack-chi_sim google-noto-sans-cjk-fonts dejavu-sans-fonts
+
+      - name: Configure & Build (${{ matrix.profile }})
+        run: |
+          EXTRA_FLAGS=""
+          if [ "${{ matrix.profile }}" = "pure-wayland" ]; then
+            EXTRA_FLAGS="-DPINPIX_ENABLE_KF6=OFF -DPINPIX_ENABLE_LAYERSHELL=OFF -DPINPIX_ENABLE_X11=OFF"
+          fi
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wno-unused-parameter" \
+            $EXTRA_FLAGS
+          cmake --build build -j4
+
+      - name: Validate desktop entry & run unit tests
+        run: |
+          desktop-file-validate build/pinpix.desktop
+          mkdir -p /tmp/pinpix-ci-home/runtime
+          chmod 700 /tmp/pinpix-ci-home /tmp/pinpix-ci-home/runtime
+          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+            HOME=/tmp/pinpix-ci-home \
+            XDG_RUNTIME_DIR=/tmp/pinpix-ci-home/runtime \
+            XDG_CONFIG_HOME=/tmp/pinpix-ci-home/.config \
+            XDG_DATA_HOME=/tmp/pinpix-ci-home/.local/share \
+            XDG_CACHE_HOME=/tmp/pinpix-ci-home/.cache \
+            QT_QPA_PLATFORM=offscreen \
+            ctest --test-dir build --output-on-failure --timeout 120
+
+  arch:
+    name: Arch Linux
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Arch dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel cmake ninja pkgconf \
+            qt6-base qt6-declarative qt6-wayland qt6-imageformats \
+            zlib zxing-cpp pipewire wl-clipboard ffmpeg \
+            kglobalaccel kstatusnotifieritem layer-shell-qt \
+            libxcb xcb-util-wm dbus nodejs ttf-dejavu noto-fonts-cjk \
+            tesseract tesseract-data-eng tesseract-data-chi_sim
+
+      - name: Build & Test
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wno-unused-parameter"
+          cmake --build build -j4
+          mkdir -p /tmp/pinpix-ci-home/runtime
+          chmod 700 /tmp/pinpix-ci-home /tmp/pinpix-ci-home/runtime
+          env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+            HOME=/tmp/pinpix-ci-home \
+            XDG_RUNTIME_DIR=/tmp/pinpix-ci-home/runtime \
+            XDG_CONFIG_HOME=/tmp/pinpix-ci-home/.config \
+            XDG_DATA_HOME=/tmp/pinpix-ci-home/.local/share \
+            XDG_CACHE_HOME=/tmp/pinpix-ci-home/.cache \
+            QT_QPA_PLATFORM=offscreen \
+            ctest --test-dir build --output-on-failure --timeout 120

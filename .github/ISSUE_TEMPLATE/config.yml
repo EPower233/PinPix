@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Architecture & Design Guide
+    url: https://github.com/EPower233/PinPix/blob/main/docs/ARCHITECTURE.md
+    about: Read how PinPix backends, overlays, pins, and AI engines are structured.

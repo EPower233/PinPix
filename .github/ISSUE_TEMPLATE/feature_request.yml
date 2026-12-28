@@ -1,0 +1,27 @@
+name: Feature Request
+description: Suggest an improvement or desktop integration for PinPix
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the workflow or pain point this feature would solve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how you envision the feature working (shortcuts, CLI, UI, compositor support).
+    validations:
+      required: true
+
+  - type: input
+    id: desktop
+    attributes:
+      label: Target desktop / compositor (if applicable)
+      placeholder: "e.g., KDE Plasma 6, Hyprland, Sway, GNOME, i3/X11, All"
+    validations:
+      required: false

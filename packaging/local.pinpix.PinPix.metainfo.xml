@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>local.pinpix.PinPix</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>PinPix</name>
+  <summary>Wayland-first screenshot, annotation, pinning, OCR, and screen recording suite for Linux</summary>
+  <summary xml:lang="zh_CN">面向 Linux Wayland 全桌面的截图、标注、贴图、OCR 与录屏工具</summary>
+
+  <description>
+    <p>
+      PinPix is a native Qt 6 / C++20 desktop productivity suite inspired by PixPin, built Wayland-first
+      for KDE Plasma 6 (KWin), wlroots/Smithay compositors (Hyprland, Sway, Niri), and XDG Desktop Portal
+      environments (GNOME, COSMIC), with first-class X11 desktop support (XFCE, Cinnamon, MATE, i3, Openbox).
+    </p>
+    <ul>
+      <li>Smart window &amp; UI element capture, delayed/preset/irregular/multi-region capture, loupe &amp; color picker</li>
+      <li>Rich non-destructive annotation &amp; layer editor (shapes, arrows, text, callouts, mosaic/blur, spotlight, magnifier, watermark, neural Big-LaMa inpainting, neural ISNet/U2-Netp background removal)</li>
+      <li>Floating always-on-top pins for images, animated GIF/WebP, text, LaTeX math cards, colors, files, and live windows with click-through recovery, groups &amp; session restore</li>
+      <li>Offline AI OCR (PP-OCRv4 ONNX + Tesseract fallback, side-by-side layout, table-to-XLSX, document-to-DOCX, Pix2Text-MFR LaTeX formula), 1D/2D barcode decoding, and text/in-place image translation</li>
+      <li>Vertical &amp; horizontal scrolling long screenshots, freeform image stitcher, and screen recording (GIF/WebP/MP4) with dual-track audio, input HUD, webcam PiP, post-trim/crop/speed editor, and crash recovery</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">pinpix.desktop</launchable>
+  <url type="homepage">https://github.com/EPower233/PinPix</url>
+  <url type="bugtracker">https://github.com/EPower233/PinPix/issues</url>
+  <provides>
+    <binary>pinpix</binary>
+  </provides>
+
+  <content_rating type="oars-1.1" />
+  <categories>
+    <category>Graphics</category>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>screenshot</keyword>
+    <keyword>wayland</keyword>
+    <keyword>pin</keyword>
+    <keyword>annotation</keyword>
+    <keyword>ocr</keyword>
+    <keyword>screen-recorder</keyword>
+  </keywords>
+
+  <releases>
+    <release version="1.0.0" date="2026-12-28">
+      <description>
+        <p>Initial public release of PinPix: Wayland-first and X11 multi-desktop screenshot, in-place annotation, layered editor, floating desktop pins, offline ONNX AI vision (PP-OCRv4, Pix2Text-MFR, ISNet/U2-Netp, Big-LaMa), scrolling capture, image stitching, JS scripting, and pipelined screen recording.</p>
+      </description>
+    </release>
+  </releases>
+</component>

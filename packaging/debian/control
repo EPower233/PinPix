@@ -1,0 +1,63 @@
+Source: pinpix
+Section: graphics
+Priority: optional
+Maintainer: E_Power <64777601+EPower233@users.noreply.github.com>
+Homepage: https://github.com/EPower233/PinPix
+Build-Depends:
+ debhelper-compat (= 13),
+ cmake (>= 3.21),
+ ninja-build,
+ pkgconf,
+ qt6-base-dev (>= 6.5),
+ qt6-declarative-dev (>= 6.5),
+ qt6-wayland-dev,
+ libzxing-dev (>= 2.2),
+ zlib1g-dev,
+ libpipewire-0.3-dev,
+ libkf6globalaccel-dev | qt6-base-dev,
+ libkf6statusnotifieritem-dev | qt6-base-dev,
+ liblayershellqtinterface-dev | qt6-base-dev,
+ libxcb1-dev,
+ libxcb-shm0-dev,
+ libxcb-ewmh-dev,
+ dbus-daemon <!nocheck>,
+ nodejs <!nocheck>,
+ ffmpeg <!nocheck>,
+ tesseract-ocr <!nocheck>,
+ tesseract-ocr-eng <!nocheck>,
+ tesseract-ocr-chi-sim <!nocheck>,
+ fonts-noto-cjk <!nocheck>,
+ fonts-dejavu-core
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: pinpix
+Architecture: any
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ qt6-wayland,
+ qt6-image-formats-plugins,
+ wl-clipboard,
+ ffmpeg,
+ tesseract-ocr,
+ tesseract-ocr-eng
+Recommends:
+ tesseract-ocr-chi-sim,
+ xdg-desktop-portal,
+ grim,
+ pulseaudio-utils,
+ speech-dispatcher | espeak-ng
+Suggests:
+ ydotool,
+ xclip,
+ xdotool,
+ libonnxruntime1.23 | libonnxruntime1.19 | libonnxruntime1.16
+Description: Wayland-first screenshot, annotation, pinning, AI OCR and recording suite
+ PinPix is a native Qt 6 / C++20 desktop productivity tool for Linux Wayland
+ desktops (KDE Plasma 6, Hyprland, Sway, Niri, GNOME, COSMIC) and full X11
+ desktops (XFCE, Cinnamon, MATE, i3, Openbox, LXQt). It provides smart capture,
+ non-destructive annotations, floating pins (including LaTeX formula cards and
+ live windows), offline ONNX AI vision (PP-OCRv4, Pix2Text-MFR, ISNet/U2-Netp
+ cutout, Big-LaMa INT8 inpainting), structured OCR, long screenshots, image
+ stitching, JS action scripts, and screen recording.

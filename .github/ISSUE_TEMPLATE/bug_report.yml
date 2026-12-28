@@ -1,0 +1,47 @@
+name: Bug Report
+description: Report a bug or desktop compatibility issue in PinPix
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `pinpix --capture`
+        2. Select a region and press ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Distribution & Desktop / Compositor
+      placeholder: "e.g., Fedora 42 · KDE Plasma 6.3 · Wayland · 125% scaling"
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `pinpix --doctor`
+      description: Run `pinpix --doctor` in a terminal and paste the output here.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context / screenshots / logs
+      description: Any relevant logs, recordings, or multi-monitor details.
+    validations:
+      required: false

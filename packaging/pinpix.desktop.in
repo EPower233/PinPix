@@ -1,0 +1,41 @@
+[Desktop Entry]
+Type=Application
+Name=PinPix
+GenericName=Screenshot and Screen Recording
+GenericName[zh_CN]=截图与录屏
+Comment=Capture, annotate and pin images on the desktop
+Comment[zh_CN]=截取屏幕、标注图片，将图片或文字贴在桌面上
+Exec=@PINPIX_EXEC_PATH@
+TryExec=@PINPIX_EXEC_PATH@
+Icon=pinpix
+Terminal=false
+Categories=Graphics;Qt;
+Keywords=screenshot;capture;pin;clipboard;OCR;recording;
+Keywords[zh_CN]=截图;截屏;贴图;剪贴板;标注;文字识别;OCR;录屏;
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+Actions=Capture;PinClipboard;History;Record;RestorePin;
+
+[Desktop Action Capture]
+Name=Take a Screenshot
+Name[zh_CN]=截图并标注
+Exec=@PINPIX_EXEC_PATH@ --capture
+
+[Desktop Action PinClipboard]
+Name=Pin Clipboard Contents
+Name[zh_CN]=贴出剪贴板内容
+Exec=@PINPIX_EXEC_PATH@ --pin-clipboard
+
+[Desktop Action History]
+Name=Show Screenshot History
+Name[zh_CN]=查看截图历史
+Exec=@PINPIX_EXEC_PATH@ --history
+
+[Desktop Action Record]
+Name=Record a Region
+Name[zh_CN]=录制屏幕区域
+Exec=@PINPIX_EXEC_PATH@ --record
+
+[Desktop Action RestorePin]
+Name=Restore Last Closed Pin
+Name[zh_CN]=恢复上次关闭的贴图
+Exec=@PINPIX_EXEC_PATH@ --restore-pin

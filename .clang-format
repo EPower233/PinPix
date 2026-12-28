@@ -1,0 +1,16 @@
+BasedOnStyle: Chromium
+DerivePointerAlignment: false
+PointerAlignment: Left
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+AlignConsecutiveAssignments: Consecutive
+AlignConsecutiveDeclarations: Consecutive
+AlignConsecutiveMacros: Consecutive
+AlignConsecutiveBitFields: Consecutive
+BinPackArguments: false
+AllowAllArgumentsOnNextLine: false
+BreakBeforeBinaryOperators: All
+EmptyLineBeforeAccessModifier: LogicalBlock
+AccessModifierOffset: -2
+InsertBraces: true
+AllowShortBlocksOnASingleLine: Always

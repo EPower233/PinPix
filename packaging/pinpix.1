@@ -1,0 +1,89 @@
+.TH PINPIX 1 "December 2026" "PinPix 1.0.0" "User Commands"
+.SH NAME
+pinpix \- Wayland-first screenshot, annotation, pinning, offline AI OCR, and screen recording suite
+.SH SYNOPSIS
+.B pinpix
+[\fIOPTIONS\fR]
+.SH DESCRIPTION
+.B PinPix
+is a native Qt 6 / C++20 desktop productivity suite for Linux Wayland
+(KDE Plasma 6, Hyprland, Sway, Niri, GNOME, COSMIC) and X11
+(XFCE, Cinnamon, MATE, i3, Openbox, LXQt). It supports smart region and
+window capture, non-destructive annotations, floating desktop pins,
+offline ONNX AI vision (PP-OCRv4, Pix2Text-MFR formula OCR, ISNet/U2-Netp
+background removal, Big-LaMa inpainting), long scrolling screenshots,
+freeform image stitching, JavaScript shortcut actions, and GIF/MP4/WebP
+screen recording.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Display command-line help and exit.
+.TP
+.BR \-v ", " \-\-version
+Display version information and exit.
+.TP
+.BR \-\-lang " " \fIcode\fR
+Select UI language: \fBsystem\fR, \fBzh_CN\fR, or \fBen\fR.
+.TP
+.BR \-\-capture
+Start an interactive screenshot (forwarded to the running resident instance if active).
+.TP
+.BR \-\-capture\-screen
+Non-interactively capture the entire virtual desktop and exit.
+.TP
+.BR \-\-rect " " \fIx,y,w,h\fR
+Non-interactively capture or record a specific logical rectangle.
+.TP
+.BR \-\-window " " \fIhandle\fR
+Non-interactively capture a window by handle from \fB\-\-list\-windows\fR.
+.TP
+.BR \-\-save " " \fIpath\fR
+Save captured image or recording to \fIpath\fR.
+.TP
+.BR \-\-no\-copy
+Do not copy capture output to the clipboard.
+.TP
+.BR \-\-scroll\-capture
+Start a scrolling long screenshot (combine with \fB\-\-rect\fR and \fB\-\-scroll\-ms\fR for scripted capture).
+.TP
+.BR \-\-record
+Record a screen region to GIF, MP4, or animated WebP (combine with \fB\-\-rect\fR and \fB\-\-seconds\fR).
+.TP
+.BR \-\-record\-stop
+Ask the running resident instance to stop an active recording.
+.TP
+.BR \-\-pin " " \fIpath\fR
+Pin an image file on the desktop.
+.TP
+.BR \-\-pin\-clipboard
+Pin the current clipboard image, text, or color value.
+.TP
+.BR \-\-ocr " " \fIpath\fR
+Run local OCR on an image file and print text to stdout.
+.TP
+.BR \-\-formula " " \fIpath\fR
+Recognize mathematical formulas in an image as LaTeX.
+.TP
+.BR \-\-qr " " \fIpath\fR
+Decode QR codes and barcodes in an image as a JSON array.
+.TP
+.BR \-\-backend " " \fIname\fR
+Force capture backend: \fBauto\fR, \fBwayland\fR, \fBkwin\fR, \fBwlroots\fR, \fBportal\fR, or \fBx11\fR.
+.TP
+.BR \-\-settings
+Open the Settings dialog.
+.TP
+.BR \-\-doctor
+Print multi-distro environment, compositor, build feature, and runtime dependency diagnostics.
+.TP
+.BR \-\-selftest
+Run built-in capture and clipboard self-tests.
+.SH FILES
+.TP
+.I ~/.config/pinpix/pinpix.conf
+User configuration file.
+.TP
+.I ~/.cache/pinpix/recording/
+Private (0700) directory for temporary lossless recording intermediates.
+.SH LICENSE
+MIT License. Copyright (c) 2026 E_Power; original SeaShot base Copyright (c) 2026 BalanceSea.

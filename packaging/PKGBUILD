@@ -1,0 +1,91 @@
+# Maintainer: E_Power <64777601+EPower233@users.noreply.github.com>
+pkgname=pinpix
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Wayland-first screenshot, annotation, pinning, OCR, and screen recording suite for Linux"
+arch=('x86_64' 'aarch64')
+url="https://github.com/EPower233/PinPix"
+license=('MIT')
+depends=(
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-wayland'
+  'qt6-imageformats'
+  'zlib'
+  'zxing-cpp'
+  'pipewire'
+  'kglobalaccel'
+  'kstatusnotifieritem'
+  'layer-shell-qt'
+  'libxcb'
+  'xcb-util-wm'
+  'wl-clipboard'
+  'ffmpeg'
+  'tesseract'
+  'tesseract-data-eng'
+)
+makedepends=(
+  'cmake'
+  'ninja'
+  'pkgconf'
+)
+checkdepends=(
+  'dbus'
+  'nodejs'
+  'ttf-dejavu'
+  'tesseract-data-chi_sim'
+  'noto-fonts-cjk'
+)
+optdepends=(
+  'grim: Direct screencopy capture on wlroots/Smithay compositors (Hyprland/Sway/Niri)'
+  'xdg-desktop-portal: Universal Wayland screenshot, screencast, and global shortcut portal'
+  'tesseract-data-chi_sim: Simplified Chinese OCR'
+  'libpulse: Dual-track system & microphone audio recording (pactl)'
+  'ydotool: Automated scrolling during long screenshots on Wayland'
+  'xclip: Persistent X11 clipboard for images, GIFs, and text on XFCE/Cinnamon/MATE/i3/Openbox'
+  'xdotool: Automated scrolling during long screenshots on X11'
+  'espeak-ng: Offline text-to-speech playback in translator'
+  'onnxruntime: Offline C++ ONNX AI vision suite (PP-OCRv4 OCR, Pix2Text-MFR formula, ISNet/U2Netp cutout, Big-LaMa inpainting)'
+)
+# Release source tarball produced by GitHub Releases (or locally via:
+# git archive --prefix=pinpix-1.0.0/ -o pinpix-1.0.0.tar.gz HEAD).
+source=("${pkgname}-${pkgver}.tar.gz::${url}/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+_src_dir() {
+  if [ -d "${srcdir}/${pkgname}-${pkgver}" ]; then
+    echo "${srcdir}/${pkgname}-${pkgver}"
+  else
+    echo "${srcdir}/PinPix-${pkgver}"
+  fi
+}
+
+build() {
+  local src
+  src="$(_src_dir)"
+  cmake -S "${src}" -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+check() {
+  local test_home="${srcdir}/test-home"
+  mkdir -p "${test_home}/runtime"
+  chmod 700 "${test_home}" "${test_home}/runtime"
+  env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+    HOME="${test_home}" \
+    XDG_RUNTIME_DIR="${test_home}/runtime" \
+    XDG_CONFIG_HOME="${test_home}/.config" \
+    XDG_DATA_HOME="${test_home}/.local/share" \
+    XDG_CACHE_HOME="${test_home}/.cache" \
+    QT_QPA_PLATFORM=offscreen \
+    ctest --test-dir build --output-on-failure --timeout 120
+}
+
+package() {
+  local src
+  src="$(_src_dir)"
+  DESTDIR="${pkgdir}" cmake --install build
+  install -Dm644 "${src}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

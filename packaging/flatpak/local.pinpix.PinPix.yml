@@ -1,0 +1,45 @@
+app-id: local.pinpix.PinPix
+runtime: org.kde.Platform
+runtime-version: '6.8'
+sdk: org.kde.Sdk
+command: pinpix
+rename-desktop-file: pinpix.desktop
+rename-icon: pinpix
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --share=ipc
+  - --share=network
+  - --device=all
+  - --filesystem=xdg-pictures:create
+  - --filesystem=xdg-videos:create
+  - --filesystem=xdg-documents:create
+  - --filesystem=xdg-run/pipewire-0
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.portal.Screenshot
+  - --talk-name=org.freedesktop.portal.ScreenCast
+  - --talk-name=org.freedesktop.portal.GlobalShortcuts
+  - --talk-name=org.kde.StatusNotifierWatcher
+modules:
+  - name: zxing-cpp
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DBUILD_EXAMPLES=OFF
+      - -DBUILD_BLACKBOX_TESTS=OFF
+    sources:
+      - type: archive
+        url: https://github.com/zxing-cpp/zxing-cpp/archive/refs/tags/v2.2.1.tar.gz
+        sha256: 02078ae15f19f9d423a441f205b1d1bee32349ddda7467e2c84e8f08876f8635
+
+  - name: pinpix
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DPINPIX_ENABLE_KF6=OFF
+      - -DPINPIX_ENABLE_LAYERSHELL=OFF
+      - -DPINPIX_ENABLE_X11=OFF
+    sources:
+      - type: dir
+        path: ../..
