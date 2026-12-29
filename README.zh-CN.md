@@ -1,6 +1,6 @@
 # PinPix
 
-[English](README.md) | 简体中文
+[English](README.md) | 简体中文 · [中文源码导读](docs/SOURCE_GUIDE.zh-CN.md) · [Source guide](docs/SOURCE_GUIDE.md)
 
 PinPix 是一款使用 **Qt 6 / C++20** 编写的 Linux 原生截图、标注、桌面贴图、离线 AI 识别与录屏工具，采用 **Wayland 优先**架构（深度适配 KDE Plasma 6 / KWin、Hyprland / Sway / Niri、GNOME / COSMIC），同时提供完整的 X11 桌面支持。
 
@@ -60,7 +60,28 @@ pinpix --doctor
 pinpix
 ```
 
-完整构建依赖、Flatpak、AppImage 与纯 Wayland 构建指南见 [packaging/README.md](packaging/README.md)。
+各发行版的构建依赖、Flatpak、AppImage 与纯 Wayland 构建步骤见[打包指南（英文）](packaging/README.md)。
+
+## 桌面兼容性
+
+| 桌面或合成器 | 显示协议 | 默认截图后端 | 选区浮层与贴图 | 全局快捷键 |
+| --- | --- | --- | --- | --- |
+| **KDE Plasma 6** | Wayland | `WaylandBackend`（KWin ScreenShot2） | `wlr-layer-shell` 与 `set_input_region` | `KGlobalAccel` 或 Portal |
+| **Hyprland / Sway / Niri** | Wayland | `WlrootsBackend`（`grim` 与 IPC） | `wlr-layer-shell` | XDG Portal 或合成器 |
+| **GNOME / COSMIC** | Wayland | `PortalWaylandBackend` | 无边框置顶窗口 | `XDG GlobalShortcuts` |
+| **XFCE / Cinnamon / MATE / i3 / Openbox / LXQt** | X11 | `X11Backend`（XCB、MIT-SHM、RandR、XFixes） | `XCB_SHAPE_SK_INPUT` | `XGrabKey` |
+
+## 常用快捷键
+
+| 操作 | 默认用法 |
+| --- | --- |
+| **启动截图** | 单击托盘图标，按已配置的全局快捷键，或运行 `pinpix --capture` |
+| **智能选区** | 单击选中窗口或控件，`Tab` 切换模式，滚轮切换层级，`R` 复用上次选区，`Shift+R` 轮换历史选区，`M` 切换单屏与跨屏 |
+| **微调与取色** | 方向键移动 1 像素，`Shift+方向键` 移动 10 像素，`Ctrl+方向键` 扩大选区，`Ctrl+Alt+方向键` 缩小选区。按住 `Alt` 显示放大镜。用 `WASD` 移动取样点，按 `C` 复制颜色。 |
+| **形状与辅助线** | `F` 套索，`V` 多边形（`B` 切换曲线），`U` 多选区，`G` 辅助线与网格，`K` 锁定宽高比，`F2` 精确调整位置和尺寸，`Ctrl+B` 设置边框与阴影 |
+| **标注与导出** | 数字键 `0` 至 `9` 切换工具，`Ctrl+Z` 撤销，`Ctrl+Y` 重做，`Enter` 执行默认操作，`Ctrl+C` 复制，`Ctrl+S` 保存，`Ctrl+Shift+S` 快速保存，`E` 打开编辑器 |
+| **贴图** | `Ctrl+T` 贴图，`Ctrl+Shift+T` 实时窗口贴图。在贴图上滚动滚轮缩放，`Ctrl+滚轮` 调整透明度，`P` 切换鼠标穿透，`T` 选择文字，`L` 锁定位置和尺寸。 |
+| **识别、长截图与录屏** | `Ctrl+O` 或 `Shift+C` 识别文字，`Ctrl+Shift+C` 识别并复制文字，`Q` 识别二维码或条形码，`Ctrl+L` 长截图，`Ctrl+G` 录屏，`Ctrl+P` 打印 |
 
 ## 源码构建
 
@@ -70,16 +91,25 @@ cmake --build build
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ```
 
+如果只需要 Wayland，可用以下命令关闭 KDE Frameworks、LayerShellQt 和 X11 支持。
+
+```bash
+cmake -S . -B build-wayland -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DPINPIX_ENABLE_KF6=OFF -DPINPIX_ENABLE_LAYERSHELL=OFF -DPINPIX_ENABLE_X11=OFF
+cmake --build build-wayland
+```
+
 开发诊断与性能基准工具位于 `tools/probes/`，可通过 `-DPINPIX_BUILD_PROBES=ON` 开启构建。
 
 ## 相关文档
 
-- [CHANGELOG.md](CHANGELOG.md)
-- [CONTRIBUTING.md](CONTRIBUTING.md)
-- [SECURITY.md](SECURITY.md)
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- [docs/Desktop-Verification-Checklist.md](docs/Desktop-Verification-Checklist.md)
-- [packaging/README.md](packaging/README.md)
+- [源码导读 · 从鼠标框选到 PNG 落盘](docs/SOURCE_GUIDE.zh-CN.md) — 跟踪一次截图，用 QtTest 验证取图时机，再读录屏线程与取消逻辑。
+- [架构与模块说明（英文）](docs/ARCHITECTURE.md)
+- [桌面与虚拟机验收清单（英文）](docs/Desktop-Verification-Checklist.md)
+- [打包指南（英文）](packaging/README.md)
+- [更新日志（英文）](CHANGELOG.md)
+- [贡献指南（英文）](CONTRIBUTING.md)
+- [安全政策（英文）](SECURITY.md)
 
 ## 许可协议
 

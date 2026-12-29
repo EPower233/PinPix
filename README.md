@@ -1,6 +1,6 @@
 # PinPix
 
-English | [简体中文](README.zh-CN.md)
+English | [简体中文](README.zh-CN.md) · [Source guide](docs/SOURCE_GUIDE.md) · [中文源码导读](docs/SOURCE_GUIDE.zh-CN.md)
 
 A native Qt 6 / C++20 screenshot, annotation, desktop pinning, offline OCR/AI, and screen recording suite for Linux. Designed Wayland-first (KDE Plasma 6 / KWin, wlroots/Smithay compositors, GNOME / COSMIC via XDG Desktop Portal) with full X11 desktop support.
 
@@ -77,7 +77,7 @@ See [packaging/README.md](packaging/README.md) for full distro dependency lists,
 | --- | --- |
 | **Capture** | `pinpix --capture`, tray click, or configured global shortcut |
 | **Smart selection** | Click window/element, `Tab` mode switch, wheel hierarchy, `R` / `Shift+R` history rect, `M` monitor toggle |
-| **Fine tuning & color** | Arrow keys (1px), `Shift+Arrow` (10px), `Ctrl+Arrow` expand, `Ctrl+Alt+Arrow` shrink, hold `Alt` + `WASD` + `C` color pick |
+| **Fine tuning & color** | Arrow keys (1px), `Shift+Arrow` (10px), `Ctrl+Arrow` expand, `Ctrl+Alt+Arrow` shrink. Hold `Alt` for the magnifier. Use `WASD` to move the sampling point and `C` to copy the color. |
 | **Shapes & guides** | `F` lasso, `V` polygon (`B` curve), `U` multi-region, `G` guides/grid, `K` lock ratio, `F2` exact geometry, `Ctrl+B` frame/shadow |
 | **Annotate & export** | `1`-`9`/`0` tools, `Ctrl+Z`/`Ctrl+Y` undo/redo, `Enter` default action, `Ctrl+C` copy, `Ctrl+S` save, `Ctrl+Shift+S` quick save, `E` editor |
 | **Pins** | `Ctrl+T` pin, `Ctrl+Shift+T` live window pin, wheel zoom, `Ctrl+Wheel` opacity, `P` click-through, `T` text select, `L` lock |
@@ -103,6 +103,7 @@ Optional developer probes under `tools/probes/` can be enabled with `-DPINPIX_BU
 
 ## Documentation
 
+- [Source guide · From a mouse drag to a PNG](docs/SOURCE_GUIDE.md) — Trace a screenshot, check capture timing with QtTest, and explore recording cancellation and the writer thread.
 - [CHANGELOG.md](CHANGELOG.md)
 - [CONTRIBUTING.md](CONTRIBUTING.md)
 - [SECURITY.md](SECURITY.md)
