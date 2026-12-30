@@ -1186,7 +1186,7 @@ void FormulaModelDownloader::tryMirror(int mirrorIndex) {
   req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                    QNetworkRequest::NoLessSafeRedirectPolicy);
   req.setHeader(QNetworkRequest::UserAgentHeader,
-                QStringLiteral("PinPix/1.0.0"));
+                QStringLiteral("PinPix/1.0.1"));
   req.setTransferTimeout(60000);
   cleanupReply();
   m_reply = m_nam->get(req);

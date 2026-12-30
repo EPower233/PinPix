@@ -1,5 +1,5 @@
 Name:           pinpix
-Version:        1.0.0
+Version:        1.0.1
 Release:        1%{?dist}
 Summary:        Wayland-first screenshot, annotation, pinning, OCR and recording suite for Linux
 License:        MIT
@@ -97,5 +97,10 @@ export QT_QPA_PLATFORM=offscreen
 %{_mandir}/man1/%{name}.1*
 
 %changelog
+* Wed Dec 30 2026 E_Power <64777601+EPower233@users.noreply.github.com> - 1.0.1-1
+- Support bidirectional scrolling capture with a movable preview bar.
+- Warn about unmatched views and return exit code 5 for partial output.
+- Improve cropping and alignment on pages with repeating patterns.
+
 * Mon Dec 28 2026 E_Power <64777601+EPower233@users.noreply.github.com> - 1.0.0-1
 - Initial public 1.0.0 release of PinPix (Wayland-first + X11 multi-desktop screenshot, annotation, pinning, offline ONNX AI vision, scrolling capture, and screen recording suite)

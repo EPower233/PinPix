@@ -39,7 +39,7 @@ function isCaptureOverlay(window) {
     const title = String(window.caption || "");
     return boolOf(window, "onScreenDisplay", false)
         || ["pinpix-overlay", "pinpix-pin", "pinpix-toast", "pinpix-recording",
-            "pinpix-scroll-preview"].indexOf(title) >= 0;
+            "pinpix-scroll-preview", "pinpix-scroll-border"].indexOf(title) >= 0;
 }
 
 function applyExcludeTo(window) {

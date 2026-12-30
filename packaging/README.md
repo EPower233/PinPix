@@ -30,7 +30,7 @@ sudo dnf install xclip xdotool onnxruntime
 ```bash
 sudo dnf install rpm-build dnf5-plugins
 sudo dnf builddep ./packaging/pinpix.spec
-git archive --format=tar.gz --prefix=pinpix-1.0.0/ -o ~/rpmbuild/SOURCES/pinpix-1.0.0.tar.gz HEAD
+git archive --format=tar.gz --prefix=pinpix-1.0.1/ -o ~/rpmbuild/SOURCES/pinpix-1.0.1.tar.gz HEAD
 rpmbuild -bb ./packaging/pinpix.spec
 ```
 
@@ -100,7 +100,7 @@ AppImage bundles Qt 6 and core libraries; optional CLI tools (`ffmpeg`, `tessera
 ```bash
 chmod +x packaging/appimage/build-appimage.sh
 ./packaging/appimage/build-appimage.sh
-./dist/PinPix-1.0.0-x86_64.AppImage
+./dist/PinPix-1.0.1-x86_64.AppImage
 ```
 
 ## 5. Flatpak

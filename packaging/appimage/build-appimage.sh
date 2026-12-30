@@ -9,7 +9,7 @@ OUT_DIR="${2:-$ROOT_DIR/dist}"
 APPDIR="$BUILD_DIR/AppDir"
 ARCH="${ARCH:-$(uname -m)}"
 VERSION="$(sed -n 's/^project(PinPix VERSION \([0-9.]*\).*/\1/p' "$ROOT_DIR/CMakeLists.txt" | head -n1)"
-VERSION="${VERSION:-1.0.0}"
+VERSION="${VERSION:-1.0.1}"
 
 mkdir -p "$BUILD_DIR" "$OUT_DIR"
 

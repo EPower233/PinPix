@@ -21,6 +21,7 @@
 #include "pin/PinManager.h"
 #include "pin/PinWindow.h"
 #include "script/ScriptEngine.h"
+#include "scroll/ScrollCapturer.h"
 #include "stitch/StitchWindow.h"
 #include "ui/FloatingBall.h"
 #include "ui/RecordingIndicator.h"
@@ -35,6 +36,7 @@
 #include "backend/x11/X11Backend.h"
 #endif
 
+#include <QAction>
 #include <QApplication>
 #include <QClipboard>
 #include <QCoreApplication>
@@ -47,6 +49,7 @@
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QScopedValueRollback>
 #include <QSessionManager>
@@ -349,6 +352,13 @@ Application::Application(const Options&                  options,
           &HotkeyController::actionTriggered,
           this,
           [this](const QString& actionId) {
+            // Changing focus to an ignored window must not strand a scroll
+            // capture when there is no room for its floating controls.
+            if (actionId == QLatin1String("capture") && m_recording
+                && m_recording->isScrolling()) {
+              startCapture();
+              return;
+            }
             if (isForegroundAppIgnored(actionId)) {
               SS_INFO() << "[app] foreground app is in ignore list; skipping "
                            "hotkey action:"
@@ -404,6 +414,10 @@ Application::Application(const Options&                  options,
           [this]() { startCapture(); },
       },
       this);
+  connect(m_recordingIndicator.get(),
+          &RecordingIndicator::scrollControlsUnavailable,
+          this,
+          &Application::ensureScrollStopAction);
   connect(m_recording.get(),
           &RecordingController::recordingStateChanged,
           this,
@@ -424,6 +438,11 @@ Application::Application(const Options&                  options,
           &RecordingController::scrollCaptured,
           this,
           [this](const QImage& image, const QString& savedPath) {
+            if (m_tray && !m_recording->scrollCapturer()->isPartial()
+                && m_recording->scrollCapturer()->stitcher().totalDy() == 0) {
+              m_tray->notify(i18n::tr(
+                  "No new rows matched. Only the first frame was captured."));
+            }
             m_lastImage   = image;
             m_lastContent = LayeredImage::flat(image);
             if (!isOneShot() && !image.isNull()) { m_history->add(image); }
@@ -695,6 +714,39 @@ void Application::startResident() {
   m_pinManager->restoreSession();
 }
 
+void Application::ensureScrollStopAction() {
+  if (!m_recording->isScrolling() || m_recordingIndicator->isVisible()) {
+    return;
+  }
+  auto* scroll = m_recording->scrollCapturer();
+  if (!m_tray) {
+    // A one-shot process has no resident global shortcut. Never start
+    // a hidden half-hour capture without a way to finish it.
+    if (isOneShot() && m_options.scrollMs <= 0) {
+      scroll->stopWithoutControls();
+    }
+    return;
+  }
+  // Do not pop up a notification inside the next captured frame.
+  auto* menu = m_tray->contextMenu();
+  if (!menu) { return; }
+  const auto name = QStringLiteral("pinpix-finish-scroll");
+  for (const auto* item : menu->actions()) {
+    if (item->objectName() == name) { return; }
+  }
+  auto       label = i18n::tr("Finish Scrolling Capture");
+  const auto key   = m_settings->hotkey();
+  if (!key.isEmpty()) { label += QLatin1Char('\t') + key; }
+  auto* finish = new QAction(label, menu);
+  finish->setObjectName(name);
+  menu->insertAction(menu->actions().value(0), finish);
+  connect(finish, &QAction::triggered, scroll, &ScrollCapturer::stop);
+  connect(scroll, &ScrollCapturer::stopped, finish, [menu, finish]() {
+    menu->removeAction(finish);
+    finish->deleteLater();
+  });
+}
+
 void Application::applySettings() {
   const QString targetLang  = i18n::resolveLanguage(m_settings->uiLanguage());
   const bool    langChanged = targetLang != i18n::currentLanguage();
@@ -824,6 +876,9 @@ void Application::applySettings() {
                          m_pinManager->activePinGroup());
     refreshTrayScripts();
   }
+
+  // Rebuilding or enabling the tray mid-capture recreates its menu.
+  if (m_tray) { ensureScrollStopAction(); }
 
   // Rebuild an open SettingsDialog on the next event-loop turn so switching
   // languages updates its title, navigation sidebar, and page controls

@@ -615,6 +615,12 @@ void Application::startDelayedCapture(int seconds) {
 
 void Application::startDelayedAction(int                   seconds,
                                      std::function<void()> action) {
+  // The countdown and the scroll controls share one surface. Never replace
+  // an active capture's only Done button with a delayed capture countdown.
+  if (seconds > 0 && m_recording && m_recording->isScrolling()) {
+    SS_INFO() << "[app] ignoring delayed capture during scrolling capture";
+    return;
+  }
   cancelDelayedCapture();
   const int sec = qBound(0, seconds, 60);
   if (sec <= 0) {
@@ -946,6 +952,14 @@ void Application::toggleAllScreensCapture() {
 }
 
 void Application::startCapture() {
+  // Hotkey, forwarded --capture, tray and floating ball all enter here.
+  if (m_recording->isScrolling()) {
+    m_quickCopyMode       = false;
+    m_pendingPresetSize   = {};
+    m_presetConfirmAction = Overlay::ConfirmAction::Plain;
+    m_recording->handleIndicatorStop();
+    return;
+  }
   if (!m_backend || !m_backendError.isEmpty()) {
     SS_WARN() << "[app] cannot start capture:" << m_backendError;
     if (m_tray) { reportError(m_backendError); }

@@ -13,9 +13,13 @@
 #include <QRect>
 #include <QRectF>
 #include <QString>
+#include <QTimer>
+#include <QVector>
 #include <QWidget>
 
 #include <optional>
+
+class QToolButton;
 
 namespace pinpix {
 
@@ -47,13 +51,19 @@ public:
       const QRect& availableBounds,
       int          gap = 8);
 
+  /// Visible pieces of the selection outline on one output, in global DIPs.
+  /// Inside pieces require verified capture exclusion before the first frame.
+  static QVector<QRect> computeScrollBorderRects(const QRect& region,
+                                                 const QRect& screen,
+                                                 bool         allowInside);
+
   void showFor(const QRectF& region, int fps, const QString& outputPath);
   void updateStats(int captured, int dropped, qint64 elapsedMs);
   void hideIndicator();
 
   /// Scroll capture (Phase D) reuses this indicator with a scroll title,
-  /// stitched-height subtitle, and a Done button. Placed **outside** the region
-  /// with self-exclusion so it never enters captured frames.
+  /// stitched-height subtitle, and a Done button. Only verified Windows
+  /// capture exclusion permits placing it inside a full-screen selection.
   void showForScroll(const QRectF& region, const QString& hint);
   void updateScrollStats(int heightPx, int frames);
   void updateScrollPreview(const QImage& thumbnail, int matchState);
@@ -67,18 +77,31 @@ signals:
   void pauseToggleRequested();
   void resetRequested();
   void autoScrollToggled();
+  void scrollControlsUnavailable();
 
 protected:
+  void closeEvent(QCloseEvent* event) override;
   void paintEvent(QPaintEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
   void mousePressEvent(QMouseEvent* event) override;
+  void mouseMoveEvent(QMouseEvent* event) override;
+  void mouseReleaseEvent(QMouseEvent* event) override;
+  void focusOutEvent(QFocusEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
   void changeEvent(QEvent* event) override;
 
 private:
   QRect   stopButtonRect() const;
   QRect   secondaryButtonRect() const;
+  QRect   previewButtonRect() const;
   QString statusText() const;
+  void    confirmReset();
+  void    moveScrollBar(const QPoint& desired);
+  void    toggleScrollPreview();
+  void    placeScrollPreview();
+  void    resetScrollProgress();
+  void    showScrollBorder();
+  void    clearScrollSurfaces();
   void    adjustWidthForText();
   void    ensureLayerShell();
   void    applyPosition(const QPoint& globalTopLeft);
@@ -86,30 +109,37 @@ private:
   void    invalidateCache();
   bool    reposition(const QRectF& region);
 
-  QRectF            m_region;
-  QString           m_outputPath;
-  int               m_fps              = 15;
-  int               m_captured         = 0;
-  int               m_dropped          = 0;
-  qint64            m_elapsedMs        = 0;
-  bool              m_dotOn            = false;
-  bool              m_scrollMode       = false;
-  int               m_scrollHeight     = 0;
-  int               m_scrollFrames     = 0;
-  int               m_scrollMatchState = 0;
-  bool              m_paused           = false;
-  bool              m_captureCountdown = false;
-  int               m_countdownSeconds = 0;
-  QString           m_scrollHint;
-  QPointer<QWidget> m_previewPopup;
-  QImage            m_previewImage;
-  bool              m_layerShellApplied        = false;
-  bool              m_previewLayerShellApplied = false;
-  QPoint            m_indicatorPos;
-  QPixmap           m_cache;
-  bool              m_cacheDirty = true;
-  QElapsedTimer     m_lastStatPaint;
-  QTimer*           m_blink = nullptr;
+  QRectF                m_region;
+  QString               m_outputPath;
+  int                   m_fps              = 15;
+  int                   m_captured         = 0;
+  int                   m_dropped          = 0;
+  qint64                m_elapsedMs        = 0;
+  bool                  m_dotOn            = false;
+  bool                  m_scrollMode       = false;
+  int                   m_scrollHeight     = 0;
+  int                   m_scrollMatchState = 0;
+  bool                  m_paused           = false;
+  bool                  m_captureCountdown = false;
+  int                   m_countdownSeconds = 0;
+  QString               m_scrollHint;
+  QTimer                m_resetConfirmation;
+  QTimer                m_matchRestored;
+  std::optional<QPoint> m_dragOffset;
+  bool                  m_previewHidden = false;
+  QPointer<QToolButton> m_previewPopup;
+  QVector<QWidget*>     m_scrollBorder;
+#ifdef Q_OS_WIN
+  bool m_indicatorExcluded = false;
+#endif
+  QImage        m_previewImage;
+  bool          m_layerShellApplied        = false;
+  bool          m_previewLayerShellApplied = false;
+  QPoint        m_indicatorPos;
+  QPixmap       m_cache;
+  bool          m_cacheDirty = true;
+  QElapsedTimer m_lastStatPaint;
+  QTimer*       m_blink = nullptr;
 };
 
 }  // namespace pinpix

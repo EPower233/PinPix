@@ -35,7 +35,7 @@ int main(int argc, char** argv) {
 
   QApplication app(argc, argv);
   QCoreApplication::setApplicationName(QStringLiteral("pinpix"));
-  QCoreApplication::setApplicationVersion(QStringLiteral("1.0.0"));
+  QCoreApplication::setApplicationVersion(QStringLiteral("1.0.1"));
   QCoreApplication::setOrganizationName(QStringLiteral("pinpix"));
   QCoreApplication::setOrganizationDomain(QStringLiteral("pinpix.local"));
   // app_id maps to KWin resourceClass; self-exclusion and --selftest Exec

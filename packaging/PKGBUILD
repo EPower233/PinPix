@@ -1,6 +1,6 @@
 # Maintainer: E_Power <64777601+EPower233@users.noreply.github.com>
 pkgname=pinpix
-pkgver=1.0.0
+pkgver=1.0.1
 pkgrel=1
 pkgdesc="Wayland-first screenshot, annotation, pinning, OCR, and screen recording suite for Linux"
 arch=('x86_64' 'aarch64')
@@ -48,7 +48,7 @@ optdepends=(
   'onnxruntime: Offline C++ ONNX AI vision suite (PP-OCRv4 OCR, Pix2Text-MFR formula, ISNet/U2Netp cutout, Big-LaMa inpainting)'
 )
 # Release source tarball produced by GitHub Releases (or locally via:
-# git archive --prefix=pinpix-1.0.0/ -o pinpix-1.0.0.tar.gz HEAD).
+# git archive --prefix=pinpix-1.0.1/ -o pinpix-1.0.1.tar.gz HEAD).
 source=("${pkgname}-${pkgver}.tar.gz::${url}/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz")
 sha256sums=('SKIP')
 

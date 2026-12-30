@@ -20,7 +20,9 @@
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QFile>
+#include <QGuiApplication>
 #include <QMessageBox>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScopedValueRollback>
 #include <QTextStream>
@@ -53,6 +55,52 @@ RecordingController::RecordingController(RecordingHost host, QObject* parent)
           &ScrollCapturer::failed,
           this,
           &RecordingController::onScrollFailed);
+  connect(
+      m_scrollCapturer.get(),
+      &ScrollCapturer::partialStopRequested,
+      this,
+      [this]() {
+        auto* scroll = m_scrollCapturer.get();
+        auto* bar    = m_host.indicator;
+        if (!bar) {
+          scroll->resolvePartialStop(true);
+          return;
+        }
+        auto* box = new QMessageBox(bar);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setWindowFlag(Qt::WindowStaysOnTopHint);
+        box->setWindowTitle(QStringLiteral("PinPix"));
+        box->setTextFormat(Qt::PlainText);
+        box->setText(
+            i18n::tr("The current view is missing from the screenshot."));
+        const auto& stitcher = scroll->stitcher();
+        const QSize size     = stitcher.outputSize();
+        box->setInformativeText(
+            i18n::tr("The matched part is %1 × %2 px. Scroll back to the last "
+                     "matched view to continue, or keep only this part.")
+                .arg(size.width())
+                .arg(size.height()));
+        box->setIconPixmap(QPixmap::fromImage(
+            stitcher.trustedViewport().scaled(280,
+                                              200,
+                                              Qt::KeepAspectRatio,
+                                              Qt::SmoothTransformation)));
+        auto* resume = box->addButton(i18n::tr("Continue capture"),
+                                      QMessageBox::RejectRole);
+        auto* keep   = box->addButton(i18n::tr("Keep partial image"),
+                                      QMessageBox::AcceptRole);
+        box->setDefaultButton(resume);
+        box->setEscapeButton(resume);
+        connect(box, &QDialog::finished, scroll, [box, scroll, keep]() {
+          scroll->resolvePartialStop(box->clickedButton() == keep);
+        });
+        // Timeout remains authoritative. Never run a nested event loop.
+        connect(scroll, &ScrollCapturer::stopped, box, [box]() {
+          box->hide();
+          box->deleteLater();
+        });
+        box->open();
+      });
 
   m_recorder      = std::make_unique<GifRecorder>();
   m_audioCapturer = std::make_unique<AudioCapturer>(this);
@@ -984,6 +1032,10 @@ void RecordingController::startScrollCapture(const SelectionResult& selection) {
     return;
   }
   ScrollCapturer::Config config;
+  config.confirmPartialStop
+      = m_host.indicator
+        && QGuiApplication::platformName() != QLatin1String("offscreen")
+        && QGuiApplication::platformName() != QLatin1String("minimal");
   config.region = selection.mode == SelectionMode::Window
                       ? selection.window.frameGeometry
                       : selection.logicalRect;
@@ -1075,6 +1127,12 @@ void RecordingController::onScrollFinished(const QImage&  image,
                         ? stitcher.saveLongImage(savedPath, &saveError)
                         : Settings::saveImage(savedPath, image, &saveError);
     if (!ok) {
+      if (saveError.isEmpty()) {
+        saveError = i18n::tr(
+                        "Failed to save file. Please check the path and "
+                        "write permissions: %1")
+                        .arg(savedPath);
+      }
       SS_WARN() << "[record] Failed to save scrolling capture:" << saveError;
       savedPath.clear();
     }
@@ -1143,17 +1201,30 @@ void RecordingController::onScrollFinished(const QImage&  image,
     QTextStream(stdout).flush();
   }
 
-  emit scrollCaptured(image, savedPath);
+  // A single still is still useful, but it is not a completed stitch.
+  const bool extended = stitcher.totalDy() > 0;
+  const bool partial  = m_scrollCapturer->isPartial();
+  emit       scrollCaptured(image, savedPath);
 
-  out << "SCROLL ok size=" << fullSize.width() << "x" << fullSize.height()
-      << "\n";
+  if (partial) {
+    const QString warning = i18n::tr(
+        "Only part of the page was captured. Check both ends of the image.");
+    out << "SCROLL_WARN " << warning << "\n";
+    emit notificationRequested(warning);
+  }
+  out << (partial    ? "SCROLL partial size="
+          : extended ? "SCROLL ok size="
+                     : "SCROLL single-frame size=")
+      << fullSize.width() << "x" << fullSize.height() << "\n";
   out << "SCROLL_REPORT " << report << "\n";
   if (!savedPath.isEmpty()) { out << "SAVED " << savedPath << "\n"; }
   out.flush();
 
   if (m_host.isOneShot && m_host.isOneShot() && m_host.options
-      && m_host.options->overlayHoldMs == 0) {
-    QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+      && (m_host.options->scrollCapture
+          || m_host.options->overlayHoldMs == 0)) {
+    const int status = !saveError.isEmpty() ? 4 : partial ? 5 : 0;
+    QTimer::singleShot(0, qApp, [status]() { QCoreApplication::exit(status); });
   }
 }
 

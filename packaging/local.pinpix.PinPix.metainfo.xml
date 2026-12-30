@@ -44,6 +44,12 @@
   </keywords>
 
   <releases>
+    <release version="1.0.1" date="2026-12-30">
+      <description>
+        <p>Scroll in either direction and check the live preview beside the floating bar. PinPix warns when a view cannot be matched, and the CLI returns exit code 5 for partial output. This release also improves cropping and alignment on pages with repeating patterns.</p>
+        <p xml:lang="zh_CN">长截图支持双向滚动，可在浮条旁查看实时预览。画面无法拼接时会显示提示，命令行输出部分截图时返回退出码 5。本次更新还改进了自动裁切和重复纹理的对齐。</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-28">
       <description>
         <p>Initial public release of PinPix: Wayland-first and X11 multi-desktop screenshot, in-place annotation, layered editor, floating desktop pins, offline ONNX AI vision (PP-OCRv4, Pix2Text-MFR, ISNet/U2-Netp, Big-LaMa), scrolling capture, image stitching, JS scripting, and pipelined screen recording.</p>

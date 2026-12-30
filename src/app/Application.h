@@ -156,6 +156,7 @@ private:
   void handleAction(const QString& action);
   void startResident();
   void applySettings();
+  void ensureScrollStopAction();
   void openSettings();
   void openScriptManager();
   void openStitchWindow();
