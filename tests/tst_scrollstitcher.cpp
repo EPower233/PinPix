@@ -22,6 +22,8 @@
 #include <QtEndian>
 #include <QtTest>
 
+#include <algorithm>
+
 using namespace pinpix;
 
 namespace {
@@ -32,6 +34,17 @@ constexpr int kViewportHeight = 600;
 constexpr int kHeaderHeight   = 48;
 constexpr int kFooterHeight   = 32;
 constexpr int kScrollbarWidth = 16;
+
+// Font-independent, nonperiodic content for pixel-exact checks on both axes.
+QImage makeTexture(int width, int height, unsigned seed = 4321u) {
+  QImage           page(width, height, QImage::Format_RGB32);
+  QRandomGenerator rng(seed);
+  for (int y = 0; y < height; ++y) {
+    auto* line = reinterpret_cast<QRgb*>(page.scanLine(y));
+    for (int x = 0; x < width; ++x) { line[x] = rng.generate() | 0xff000000u; }
+  }
+  return page;
+}
 
 /// Synthesize a long webpage with 42px-pitch list rows (prone to aliasing in
 /// row-mean signatures)
@@ -160,6 +173,85 @@ int countMismatch(const QImage& a, const QImage& b, int tolerance) {
   return mismatched;
 }
 
+// The local chat board repeats its layout every three cards and its messages
+// every six. Only the note number and reference line identify a given record.
+struct NumberedChat {
+  static constexpr int width = 882, height = 647, top = 52, bottom = 40;
+  static constexpr int body = height - top - bottom;
+  QImage               page;
+
+  // Draw decimal digits on a 3x5 grid so the strokes are identical on all OSes.
+  static void number(QPainter& p, int x, int y, int value, QColor ink) {
+    static constexpr int digits[][5] = {{7, 5, 5, 5, 7},
+                                        {2, 6, 2, 2, 7},
+                                        {7, 1, 7, 4, 7},
+                                        {7, 1, 7, 1, 7},
+                                        {5, 5, 7, 1, 1},
+                                        {7, 4, 7, 1, 7},
+                                        {7, 4, 7, 5, 7},
+                                        {7, 1, 1, 1, 1},
+                                        {7, 5, 7, 5, 7},
+                                        {7, 5, 7, 1, 7}};
+    for (QChar digit : QString::number(value)) {
+      for (int row = 0; row < 5; ++row) {
+        for (int col = 0; col < 3; ++col) {
+          if (digits[digit.digitValue()][row] & (4 >> col)) {
+            p.fillRect(x + col * 2, y + row * 2, 2, 2, ink);
+          }
+        }
+      }
+      x += 8;
+    }
+  }
+
+  NumberedChat(int lastOffset, bool marker)
+      : page(width, height + lastOffset, QImage::Format_RGB32) {
+    page.fill(QColor(233, 240, 246));
+    QPainter p(&page);
+    if (marker) { p.drawImage(0, top, makeTexture(28, page.height() - top)); }
+    for (int i = 0, y = top; y < page.height(); ++i, y += 104) {
+      const bool   right = i % 3 == 1;
+      const int    x     = right ? width / 6 : 48;
+      const QColor navy(22, 42, 67), muted(82, 106, 130);
+      const QColor ink = right ? QColor(0, 111, 109) : navy;
+      p.fillRect(x,
+                 y + 7,
+                 width - width / 6 - 72,
+                 90,
+                 right ? QColor(209, 243, 232) : QColor(Qt::white));
+      p.fillRect(x, y + 7, 6, 90, ink);
+      const auto text
+          = [&](int dx, int dy, int length, unsigned seed, QColor c) {
+              QRandomGenerator strokes(seed);
+              for (int j = 0; j < length; j += 3) {
+                if (strokes.bounded(3)) {
+                  p.fillRect(x + dx + j, y + dy, 2, 11, c);
+                }
+              }
+            };
+      text(18, 16, 186, 1u, ink);
+      number(p, x + 210, y + 16, 1000 + i, ink);
+      text(18, 43, 228, 10u + unsigned(i % 6), navy);
+      text(18, 68, 114, 2u, muted);
+      number(p, x + 138, y + 68, y, muted);
+      text(180, 68, 126, 3u, muted);
+    }
+  }
+
+  QImage view(int pos) const {
+    QImage   frame = page.copy(0, pos, width, height);
+    QPainter p(&frame);
+    p.fillRect(0, 0, width, top, QColor(22, 42, 67));
+    p.fillRect(0, height - bottom, width, bottom, QColor(0, 111, 109));
+    const int x = width - 86 - (pos / 8) % 24;
+    const int y = top + 16 + (pos / 4) % (body - 66);
+    p.fillRect(x, y, 72, 28, QColor(253, 192, 81));
+    number(p, x + 8, y + 8, pos, QColor(22, 42, 67));
+    p.end();
+    return frame;
+  }
+};
+
 }  // namespace
 
 class TestScrollStitcher : public QObject {
@@ -239,6 +331,67 @@ private slots:
     QCOMPARE(stitcher.totalDy(), 300);
   }
 
+  void rejectsOverlapSupportedOnlyByBlankBars() {
+    constexpr int width = 256, h = 600, bar = 80, step = 60;
+    const auto    withBars = [](QImage view) {
+      QPainter painter(&view);
+      painter.fillRect(0, 0, width, bar, Qt::white);
+      painter.fillRect(0, h - bar, width, bar, Qt::white);
+      painter.end();
+      return view;
+    };
+    const QImage   page  = makeTexture(width, h + step, 11u);
+    const QImage   first = withBars(page.copy(0, 0, width, h));
+    ScrollStitcher stitcher;
+    stitcher.start(first);
+
+    // At +/-510 px, the apparent overlap consists almost entirely of
+    // identical white bars. The two unrelated bodies share no content.
+    const auto bad = stitcher.absorb(withBars(makeTexture(width, h, 13u)));
+    QCOMPARE(bad.verdict, ScrollStitcher::Verdict::Rejected);
+    QCOMPARE(bad.absorbedRows, 0);
+    QCOMPARE(stitcher.viewportOffset(), 0);
+    QCOMPARE(stitcher.image(), first);
+
+    const auto resumed
+        = stitcher.absorb(withBars(page.copy(0, step, width, h)));
+    QCOMPARE(resumed.dy, step);
+    QCOMPARE(resumed.absorbedRows, step);
+    QCOMPARE(stitcher.image(), page.copy(0, bar, width, h + step - 2 * bar));
+  }
+
+  void blankPagePointerDoesNotInventMotion() {
+    QImage blank(512, 600, QImage::Format_RGB32);
+    blank.fill(Qt::white);
+    QImage cursor = blank;
+    {
+      QPainter p(&cursor);
+      p.fillRect(210, 292, 15, 19, Qt::black);
+    }
+    // +108 can match 92 completely blank rows on only one side of
+    // the changed area. Neither showing nor hiding a cursor is a scroll.
+    for (bool hide : {false, true}) {
+      const auto&    initial = hide ? cursor : blank;
+      ScrollStitcher stitcher;
+      stitcher.start(initial);
+      const auto result = stitcher.absorb(hide ? blank : cursor);
+      QCOMPARE(result.absorbedRows, 0);
+      QCOMPARE(stitcher.viewportOffset(), 0);
+      QCOMPARE(stitcher.trustedViewport(), initial);
+      QCOMPARE(stitcher.image(), initial);
+    }
+    QImage moved = blank;
+    {
+      QPainter p(&moved);
+      p.fillRect(210, 234, 15, 19, Qt::black);
+    }
+    ScrollStitcher stitcher;
+    stitcher.start(cursor);
+    QCOMPARE(stitcher.absorb(moved).absorbedRows, 0);
+    QCOMPARE(stitcher.viewportOffset(), 0);
+    QCOMPARE(stitcher.image(), cursor);
+  }
+
   // ---------- Output: fixed strips / scrollbar columns / content consistency
   // ----------
   void imageCropsFixedBandsAndScrollbarThenMatchesPage() {
@@ -269,6 +422,73 @@ private slots:
                                       kPageWidth - kScrollbarWidth,
                                       stitched.height());
     QCOMPARE(countMismatch(stitched, expected, 0), 0);  // Pixel-exact match
+  }
+
+  void changingToolbarBadgesKeepBodyContinuous_data() {
+    QTest::addColumn<bool>("upward");
+    QTest::newRow("down") << false;
+    QTest::newRow("up") << true;
+  }
+
+  void changingToolbarBadgesKeepBodyContinuous() {
+    QFETCH(bool, upward);
+    constexpr int step = 60, distance = 3 * step;
+    const QImage  page = makeTexture(kPageWidth, kViewportHeight + distance);
+    FrameOptions  options;
+    options.fixedHeader = true;
+    options.fixedFooter = true;
+
+    const auto frame = [&](int offset) {
+      QImage view = frameAt(page, offset, options, 1u);
+      // A single transient change must not invalidate earlier seams.
+      if (offset == 2 * step) {
+        QPainter painter(&view);
+        painter.fillRect(kPageWidth / 2, 4, 40, 12, Qt::yellow);
+        painter.fillRect(kPageWidth / 2,
+                         kViewportHeight - 16,
+                         40,
+                         12,
+                         Qt::yellow);
+      }
+      return view;
+    };
+    ScrollStitcher stitcher;
+    stitcher.start(frame(upward ? distance : 0));
+    for (int d = step; d <= distance; d += step) {
+      const auto result = stitcher.absorb(frame(upward ? distance - d : d));
+      QCOMPARE(result.verdict, ScrollStitcher::Verdict::Absorbed);
+      QCOMPARE(result.dy, upward ? -step : step);
+      QCOMPARE(result.absorbedRows, step);
+    }
+
+    // Allow the outer bars to be retained or cropped. Every visible body
+    // row must occur exactly once, in order, with no toolbar at a seam.
+    const QImage stitched = stitcher.image();
+    const QImage body
+        = page.copy(0,
+                    kHeaderHeight,
+                    kPageWidth,
+                    page.height() - kHeaderHeight - kFooterHeight);
+    QCOMPARE(stitched.width(), kPageWidth);
+    QVERIFY(stitched.height() >= body.height());
+    const QImage firstRow = body.copy(0, 0, kPageWidth, 1);
+    int          head     = 0;
+    while (head < kHeaderHeight
+           && stitched.copy(0, head, kPageWidth, 1) != firstRow) {
+      ++head;
+    }
+    const int tail = stitched.height() - head - body.height();
+    QVERIFY(head == 0 || head == kHeaderHeight);
+    QVERIFY(tail == 0 || tail == kFooterHeight);
+    QCOMPARE(stitched.copy(0, head, kPageWidth, body.height()), body);
+
+    int        y      = 0;
+    const auto chunks = stitcher.exportTiledChunks(256);
+    for (const auto& chunk : chunks) {
+      QCOMPARE(chunk, stitched.copy(0, y, kPageWidth, chunk.height()));
+      y += chunk.height();
+    }
+    QCOMPARE(y, stitched.height());
   }
 
   void imageKeepsContentWhenNoFixedUi() {
@@ -330,28 +550,50 @@ private slots:
     QCOMPARE(result.verdict, ScrollStitcher::Verdict::TooTall);
   }
 
+  void heightLimitCountsBothEndsAndPreservesLastTrustedView() {
+    constexpr int width = 128, viewport = 240;
+    const QImage  page = makeTexture(width, 600);
+    const auto    frame
+        = [&](int offset) { return page.copy(0, offset, width, viewport); };
+    ScrollStitcher::Config config;
+    config.maxHeight = viewport + 140;
+    ScrollStitcher stitcher(config);
+    stitcher.start(frame(240));
+    QCOMPARE(stitcher.absorb(frame(320)).absorbedRows, 80);
+    const auto over = stitcher.absorb(frame(160));
+    QCOMPARE(over.verdict, ScrollStitcher::Verdict::TooTall);
+    QCOMPARE(over.absorbedRows, 0);
+    QCOMPARE(stitcher.image(), page.copy(0, 240, width, viewport + 80));
+
+    // The 80 rows already appended leave room for exactly 60 at the top.
+    const auto fits = stitcher.absorb(frame(180));
+    QCOMPARE(fits.verdict, ScrollStitcher::Verdict::Absorbed);
+    QCOMPARE(fits.dy, -140);
+    QCOMPARE(fits.absorbedRows, 60);
+    QCOMPARE(stitcher.height(), config.maxHeight);
+    QCOMPARE(stitcher.image(), page.copy(0, 180, width, config.maxHeight));
+  }
+
   void tinyStepsKeepBoundedPixelStorage_data() {
     QTest::addColumn<bool>("fixedUi");
-    QTest::newRow("plain") << false;
-    QTest::newRow("fixed-header-footer-edge") << true;
+    QTest::addColumn<bool>("upward");
+    QTest::newRow("plain") << false << false;
+    QTest::newRow("fixed-header-footer-edge") << true << false;
+    QTest::newRow("upward") << false << true;
+    QTest::newRow("upward-fixed-ui") << true << true;
   }
 
   void tinyStepsKeepBoundedPixelStorage() {
     QFETCH(bool, fixedUi);
-    constexpr int    width = 128, viewport = 160, distance = 640;
-    const int        top    = fixedUi ? 16 : 0;
-    const int        bottom = fixedUi ? 12 : 0;
-    const int        right  = fixedUi ? 4 : 0;
-    QImage           page(width, viewport + distance, QImage::Format_RGB32);
-    QRandomGenerator rng(4321u);
-    for (int y = 0; y < page.height(); ++y) {
-      auto* line = reinterpret_cast<QRgb*>(page.scanLine(y));
-      for (int x = 0; x < width; ++x) {
-        line[x] = rng.generate() | 0xff000000u;
-      }
-    }
-    const auto frameAtOffset = [&](int offset) {
-      QImage frame = page.copy(0, offset, width, viewport);
+    QFETCH(bool, upward);
+    constexpr int width = 128, viewport = 160, distance = 640;
+    const int     top           = fixedUi ? 16 : 0;
+    const int     bottom        = fixedUi ? 12 : 0;
+    const int     right         = fixedUi ? 4 : 0;
+    const QImage  page          = makeTexture(width, viewport + distance);
+    const auto    frameAtOffset = [&](int offset) {
+      QImage frame
+          = page.copy(0, upward ? distance - offset : offset, width, viewport);
       if (fixedUi) {
         QPainter painter(&frame);
         painter.fillRect(0, 0, width, top, Qt::red);
@@ -413,6 +655,182 @@ private slots:
              page.copy(0, 0, kPageWidth, 300 + kViewportHeight));
   }
 
+  void growsAtBothEndsWithoutDuplicatingRevisits_data() {
+    QTest::addColumn<bool>("horizontal");
+    QTest::addColumn<bool>("fixedUi");
+    QTest::newRow("up-then-down") << false << false;
+    QTest::newRow("header-footer") << false << true;
+    QTest::newRow("left-then-right") << true << false;
+    QTest::newRow("fixed-left-right") << true << true;
+  }
+
+  void growsAtBothEndsWithoutDuplicatingRevisits() {
+    QFETCH(bool, horizontal);
+    QFETCH(bool, fixedUi);
+    constexpr int viewport = 240, breadth = 128;
+    const int     head = fixedUi ? 15 : 0;
+    const int     tail = fixedUi ? 9 : 0;
+    const QImage  page
+        = horizontal ? makeTexture(800, breadth) : makeTexture(breadth, 800);
+    const auto strip = [&](int start, int length) {
+      return horizontal ? QRect(start, 0, length, breadth)
+                        : QRect(0, start, breadth, length);
+    };
+    const auto frame = [&](int offset) {
+      QImage view = page.copy(strip(offset, viewport));
+      if (fixedUi) {
+        QPainter painter(&view);
+        painter.fillRect(strip(0, head), Qt::red);
+        painter.fillRect(strip(viewport - tail, tail), Qt::blue);
+      }
+      return view;
+    };
+
+    ScrollStitcher::Config config;
+    if (horizontal) {
+      config.direction = ScrollStitcher::Direction::Horizontal;
+    }
+    ScrollStitcher stitcher(config);
+    int            previous = 360, first = previous, last = previous;
+    int            frames = 1;
+    stitcher.start(frame(previous));
+    // Cross the starting position, then revisit both ends. The last two
+    // extensions overlap already captured pixels by different amounts.
+    for (int offset : {281,
+                       201,
+                       257,
+                       329,
+                       421,
+                       504,
+                       412,
+                       345,
+                       255,
+                       188,
+                       284,
+                       390,
+                       480,
+                       532,
+                       532}) {
+      const int oldSpan = last - first;
+      first             = qMin(first, offset);
+      last              = qMax(last, offset);
+      const int  added  = last - first - oldSpan;
+      const auto step   = stitcher.absorb(frame(offset));
+      QCOMPARE(step.dy, offset - previous);
+      QCOMPARE(step.absorbedRows, added);
+      if (added > 0) {
+        QCOMPARE(step.verdict, ScrollStitcher::Verdict::Absorbed);
+        ++frames;
+      } else {
+        QVERIFY(step.verdict == ScrollStitcher::Verdict::ScrolledBack
+                || step.verdict == ScrollStitcher::Verdict::NoMovement);
+      }
+      QCOMPARE(stitcher.frameCount(), frames);
+      QCOMPARE(stitcher.totalDy(), last - first);
+      QCOMPARE(stitcher.height(), viewport + last - first);
+      QCOMPARE(stitcher.fixedTopRows(), head);
+      QCOMPARE(stitcher.fixedBottomRows(), tail);
+      const int   length   = viewport + last - first - head - tail;
+      const QRect expected = strip(first + head, length);
+      QCOMPARE(stitcher.outputSize(), expected.size());
+      QCOMPARE(stitcher.image(), page.copy(expected));
+      previous = offset;
+    }
+  }
+
+  void oddSearchLimitIncludesBothOddExtremes() {
+    const QImage page = makeTexture(120, 1800);
+    const auto   a    = page.copy(0, 0, 120, 1002);
+    for (int step : {601, 651}) {
+      const auto b = page.copy(0, step, 120, 1002);
+      QCOMPARE(ScrollStitcher::align(a, b, 651).dy, step);
+      QCOMPARE(ScrollStitcher::align(b, a, 651).dy, -step);
+    }
+  }
+
+  void reverseTrimCanExposeACompactedStrip() {
+    constexpr int width = 128, h = 240, top = 16;
+    const auto    page = makeTexture(width, 600);
+    auto          at   = [&](int offset) {
+      auto     image = page.copy(0, offset, width, h);
+      QPainter painter(&image);
+      painter.fillRect(0, 0, width, top, Qt::blue);
+      painter.end();
+      return image;
+    };
+    for (int rewind : {60, 70}) {
+      ScrollStitcher::Config cfg;
+      cfg.reverseAutoTrim = true;
+      ScrollStitcher stitcher(cfg);
+      stitcher.start(at(0));
+      for (int pos : {60, 120, 180}) {
+        QCOMPARE(stitcher.absorb(at(pos)).absorbedRows, 60);
+      }
+      QCOMPARE(stitcher.absorb(at(rewind)).verdict,
+               ScrollStitcher::Verdict::ScrolledBack);
+      QCOMPARE(stitcher.image(), page.copy(0, top, width, h + rewind - top));
+      QCOMPARE(stitcher.absorb(at(150)).absorbedRows, 150 - rewind);
+      QCOMPARE(stitcher.image(), page.copy(0, top, width, h + 150 - top));
+    }
+  }
+
+  void rejectsSparseLookalikeDuringRecovery() {
+    constexpr int  width = 128, h = 256;
+    const auto     page = makeTexture(width, 1024);
+    ScrollStitcher stitcher;
+    stitcher.start(page.copy(0, 0, width, h));
+    for (int pos = 80; pos <= 640; pos += 80) {
+      stitcher.absorb(page.copy(0, pos, width, h));
+    }
+    QImage changed = page.copy(0, 0, width, h);
+    for (int y = 0; y < h; ++y) {
+      if (y % 4 != 0) {
+        std::fill_n(reinterpret_cast<QRgb*>(changed.scanLine(y)),
+                    width,
+                    qRgb(128, 128, 128));
+      }
+    }
+    QCOMPARE(stitcher.absorb(changed).verdict,
+             ScrollStitcher::Verdict::Rejected);
+    QCOMPARE(stitcher.viewportOffset(), 640);
+    QCOMPARE(stitcher.recoveredCount(), 0);
+  }
+
+  void relocatesToOldContentAfterRejection() {
+    constexpr int width = 128, viewport = 240;
+    const QImage  page = makeTexture(width, 1200);
+    const auto    frame
+        = [&](int offset) { return page.copy(0, offset, width, viewport); };
+    ScrollStitcher stitcher;
+    stitcher.start(frame(120));
+    for (int offset : {200, 280, 360, 440, 520, 600, 680, 760, 840}) {
+      QCOMPARE(stitcher.absorb(frame(offset)).verdict,
+               ScrollStitcher::Verdict::Absorbed);
+    }
+    const QImage before = page.copy(0, 120, width, viewport + 840 - 120);
+    QCOMPARE(stitcher.image(), before);
+    QCOMPARE(stitcher.absorb(makeTexture(width, viewport, 9876u)).verdict,
+             ScrollStitcher::Verdict::Rejected);
+    QCOMPARE(stitcher.image(), before);
+
+    // The frame at 200 has long since been reduced to a prefix and has no
+    // overlap with the last trusted view at 840. Revisit it, then cross the
+    // original top edge in one step, adding only the unseen 40 rows.
+    const auto revisit = stitcher.absorb(frame(200));
+    QVERIFY(revisit.verdict == ScrollStitcher::Verdict::ScrolledBack
+            || revisit.verdict == ScrollStitcher::Verdict::NoMovement);
+    QCOMPARE(revisit.absorbedRows, 0);
+    QCOMPARE(stitcher.recoveredCount(), 1);
+    QCOMPARE(stitcher.rejectedCount(), 1);
+    QCOMPARE(stitcher.frameCount(), 10);
+    QCOMPARE(stitcher.image(), before);
+    const auto resumed = stitcher.absorb(frame(80));
+    QCOMPARE(resumed.verdict, ScrollStitcher::Verdict::Absorbed);
+    QCOMPARE(resumed.dy, -120);
+    QCOMPARE(resumed.absorbedRows, 40);
+    QCOMPARE(stitcher.image(), page.copy(0, 80, width, viewport + 840 - 80));
+  }
+
   void reportMentionsBandsAndCrops() {
     const QImage page = makePage();
     FrameOptions options;
@@ -428,6 +846,476 @@ private slots:
     QVERIFY(report.contains(QStringLiteral("Header=48")));
     QVERIFY(report.contains(QStringLiteral("Footer=32")));
     QVERIFY(report.contains(QStringLiteral("CropLR=0/16")));
+  }
+
+  void exactTranslationsNeedUniqueOverlap_data() {
+    QTest::addColumn<int>("period");
+    QTest::addColumn<int>("step");
+    QTest::addColumn<int>("limit");
+    QTest::newRow("anchor-at-start") << 400 << 120 << 520;
+    QTest::newRow("anchor-at-end") << 400 << -120 << 520;
+    QTest::newRow("odd-offset-hidden-by-even-match") << 401 << 121 << 301;
+    QTest::newRow("odd-search-limit") << 401 << -121 << 301;
+    QTest::newRow("second-match-beyond-fast-radius") << 550 << 120 << 430;
+    QTest::newRow("within-one-coarse-basin") << 9 << 5 << 8;
+  }
+
+  void exactTranslationsNeedUniqueOverlap() {
+    QFETCH(int, period);
+    QFETCH(int, step);
+    QFETCH(int, limit);
+    constexpr int w = 512, h = 600;
+    QImage        tile = makeTexture(w, period);
+    // Maximal horizontal edge count near the old first anchor. That row
+    // can disappear off the top of the next view even as the body overlaps.
+    auto* row = reinterpret_cast<QRgb*>(tile.scanLine(75 % period));
+    for (int x = 0; x < w; ++x) {
+      row[x] = (x & 2) ? qRgb(255, 255, 255) : qRgb(0, 0, 0);
+    }
+    QImage page(w, h + qAbs(step), QImage::Format_RGB32);
+    {
+      QPainter p(&page);
+      for (int y = 0; y < page.height(); y += period) {
+        p.drawImage(0, y, tile);
+      }
+    }
+    const QImage a       = page.copy(0, qMax(0, -step), w, h);
+    const QImage b       = page.copy(0, qMax(0, step), w, h);
+    const auto   aligned = ScrollStitcher::align(a, b, limit);
+    const auto   detail  = QStringLiteral("dy=%1, residual=%2")
+                               .arg(aligned.dy)
+                               .arg(aligned.residual);
+    QVERIFY2(aligned.ambiguous, qPrintable(detail));
+    QCOMPARE(aligned.confidence, 0.0);
+    ScrollStitcher::Config config;
+    config.maxDy = limit;
+    ScrollStitcher stitcher(config);
+    stitcher.start(a);
+    QCOMPARE(stitcher.absorb(b).verdict, ScrollStitcher::Verdict::Rejected);
+    QCOMPARE(stitcher.frameCount(), 1);
+    QCOMPARE(stitcher.viewportOffset(), 0);
+    QCOMPARE(stitcher.image(), a);
+  }
+
+  void ambiguousMotionMustNotReanchorHistory() {
+    constexpr int w = 512, h = 600;
+    const QImage  tile = makeTexture(w, 200);
+    QImage        page(w, 800, QImage::Format_RGB32);
+    {
+      QPainter p(&page);
+      for (int y = 0; y < page.height(); y += 200) { p.drawImage(0, y, tile); }
+    }
+    const auto             at = [&](int y) { return page.copy(0, y, w, h); };
+    ScrollStitcher::Config cfg;
+    cfg.maxDy = 125;
+    ScrollStitcher stitcher(cfg);
+    stitcher.start(at(0));
+    QCOMPARE(stitcher.absorb(at(50)).absorbedRows, 50);
+    QCOMPARE(stitcher.absorb(at(100)).absorbedRows, 50);
+    const QImage before = stitcher.image();
+    // +100 and -100 both explain this frame. Only one appears in the saved
+    // history, but a new unseen section may be identical to the old one.
+    QCOMPARE(stitcher.absorb(at(0)).verdict, ScrollStitcher::Verdict::Rejected);
+    QCOMPARE(stitcher.viewportOffset(), 100);
+    QCOMPARE(stitcher.frameCount(), 3);
+    QCOMPARE(stitcher.recoveredCount(), 0);
+    QCOMPARE(stitcher.image(), before);
+    QCOMPARE(stitcher.absorb(at(150)).absorbedRows, 50);
+    QCOMPARE(stitcher.image(), page.copy(0, 0, w, 750));
+  }
+
+  void uniqueLowContrastTranslation() {
+    constexpr int    w = 256, h = 600, step = 251;
+    QImage           page(w, h + step, QImage::Format_RGB32);
+    QRandomGenerator rng(239u);
+    for (int y = 0; y < page.height(); ++y) {
+      auto* row = reinterpret_cast<QRgb*>(page.scanLine(y));
+      for (int x = 0; x < w; ++x) {
+        const int v = 120 + rng.bounded(6);
+        row[x]      = qRgb(v, v, v);
+      }
+    }
+    const QImage a = page.copy(0, 0, w, h);
+    const QImage b = page.copy(0, step, w, h);
+    for (bool reverse : {false, true}) {
+      ScrollStitcher stitcher;
+      stitcher.start(reverse ? b : a);
+      const auto res = stitcher.absorb(reverse ? a : b);
+      QCOMPARE(res.dy, reverse ? -step : step);
+      QCOMPARE(res.absorbedRows, step);
+      QCOMPARE(stitcher.image(), page);
+    }
+  }
+
+  void edgeMarkerResolvesRepeatedBody() {
+    constexpr int w = 512, h = 600;
+    const auto    tile = makeTexture(w, 100);
+    QImage        page(w, h + 80, QImage::Format_RGB32);
+    {
+      QPainter p(&page);
+      for (int y = 0; y < page.height(); y += 100) { p.drawImage(0, y, tile); }
+      // The only evidence against -20 lies outside the old central 80%.
+      p.fillRect(3, 12, 16, 1, Qt::white);
+    }
+    const auto a       = page.copy(0, 0, w, h);
+    const auto b       = page.copy(0, 80, w, h);
+    const auto aligned = ScrollStitcher::align(a, b, 90);
+    QVERIFY(!aligned.ambiguous);
+    QCOMPARE(aligned.dy, 80);
+    QCOMPARE(ScrollStitcher::align(b, a, 90).dy, -80);
+  }
+
+  void alignNormalizesPackedInput() {
+    const QImage page = makeTexture(257, 840);
+    for (const auto format :
+         {QImage::Format_Grayscale8, QImage::Format_RGB888}) {
+      const auto a = page.copy(0, 0, 257, 600).convertToFormat(format);
+      const auto b = page.copy(0, 139, 257, 600).convertToFormat(format);
+      QCOMPARE(ScrollStitcher::align(a, b, 300).dy, 139);
+      QCOMPARE(ScrollStitcher::align(b, a, 300).dy, -139);
+    }
+  }
+
+  void chatCardsWithPointerHighlight() {
+    // Replay the 125% desktop test's scroll positions. The template repeats
+    // every six rows. A moving hover highlight must not win over the IDs.
+    constexpr int w = 882, h = 647, top = 52, bottom = 40;
+    QImage        page(w, h + 704, QImage::Format_RGB32);
+    page.fill(QColor(233, 240, 246));
+    {
+      QPainter         p(&page);
+      QRandomGenerator rnd(321u);
+      for (int i = 0, y = top; y < page.height(); ++i, y += 104) {
+        const bool right = i % 3 == 1;
+        const int  x     = right ? w / 6 : 48;
+        p.fillRect(x,
+                   y + 7,
+                   w - w / 6 - 72,
+                   90,
+                   right ? QColor(209, 243, 232) : QColor(Qt::white));
+        const QColor ink = right ? QColor(0, 111, 109) : QColor(22, 42, 67);
+        p.fillRect(x, y + 7, 6, 90, ink);
+        // Font-independent bars represent repeated text and small row IDs.
+        QRandomGenerator text(123u + unsigned(i % 6));
+        for (int yOff : {16, 43, 68}) {
+          for (int j = 0; j < 85; ++j) {
+            if (text.bounded(3)) {
+              p.fillRect(x + 18 + 3 * j, y + yOff, 2, 12, ink);
+            }
+          }
+          for (int j = 0; j < 11; ++j) {
+            if (rnd.bounded(2)) {
+              p.fillRect(x + 282 + 3 * j, y + yOff, 2, 12, ink);
+            }
+          }
+        }
+      }
+    }
+    auto view = [&](int pos, QPoint pointer) {
+      QImage   image = page.copy(0, pos, w, h);
+      QPainter p(&image);
+      p.fillRect(0, 0, w, top, QColor(22, 42, 67));
+      p.fillRect(0, h - bottom, w, bottom, QColor(0, 111, 109));
+      p.fillRect(w - 86 - (pos / 8) % 24,
+                 top + 16 + pos / 4,
+                 72,
+                 28,
+                 QColor(253, 192, 81));
+      if (!pointer.isNull()) {
+        QRadialGradient glow(pointer, 74);
+        glow.setColorAt(0, QColor(76, 170, 254, 113));
+        glow.setColorAt(1, QColor(76, 170, 254, 0));
+        p.fillRect(image.rect(), glow);
+        p.fillRect(QRect(pointer, QSize(15, 19)), Qt::black);
+      }
+      p.end();
+      return image;
+    };
+    ScrollStitcher stitcher;
+    stitcher.start(view(384, {}));
+    QCOMPARE(stitcher.absorb(view(256, {355, 335})).dy, -128);
+    QCOMPARE(stitcher.absorb(view(512, {407, 371})).dy, 256);
+    QCOMPARE(stitcher.absorb(view(704, {282, 209})).dy, 192);
+    QCOMPARE(stitcher.totalDy(), 448);
+    const QImage out = stitcher.image();
+    QCOMPARE(out.size(), QSize(w, h + 448 - top - bottom));
+    // The left column has no moving pointer or badge.
+    QCOMPARE(out.copy(0, 0, 170, out.height()),
+             page.copy(0, top + 256, 170, out.height()));
+  }
+
+  void repeatedCardsDoNotBecomeToolbars_data() {
+    QTest::addColumn<bool>("marker");
+    QTest::addColumn<bool>("pointer");
+    QTest::newRow("with-gutter") << true << false;
+    QTest::newRow("no-gutter") << false << false;
+    QTest::newRow("no-gutter-and-pointer") << false << true;
+  }
+
+  void repeatedCardsDoNotBecomeToolbars() {
+    QFETCH(bool, marker);
+    QFETCH(bool, pointer);
+    const NumberedChat chat(1008, marker);
+    const auto         view = [&](int offset) {
+      QImage frame = chat.view(offset);
+      if (pointer) {
+        QPainter p(&frame);
+        p.fillRect(500, 450, 15, 19, Qt::black);
+      }
+      return frame;
+    };
+    ScrollStitcher stitcher;
+    stitcher.start(view(384));
+    for (int pos : {696, 1008}) {
+      const auto result = stitcher.absorb(view(pos));
+      QCOMPARE(result.verdict, ScrollStitcher::Verdict::Absorbed);
+      QCOMPARE(result.dy, 312);
+      QCOMPARE(stitcher.fixedTopRows(), chat.top);
+      QCOMPARE(stitcher.fixedBottomRows(), chat.bottom);
+      const QImage image = stitcher.image();
+      const int    h     = chat.body + pos - 384;
+      QCOMPARE(image.size(), QSize(chat.width, h));
+      // The left half includes all IDs and references but no pointer or badge.
+      QCOMPARE(image.copy(0, 0, 480, h),
+               chat.page.copy(0, 384 + chat.top, 480, h));
+    }
+  }
+
+  void wideSelectionKeepsBodyAndMovingEdges() {
+    constexpr int w = 3440, h = 1380, top = 52, bottom = 40, step = 192;
+    QImage        page = makeTexture(w, h + step);
+    {
+      // The first 25 rows and the last 21 rows of the two viewports
+      // coincide by accident. Only the outermost bands are pinned.
+      QPainter p(&page);
+      for (int x : {0, w - 36}) {
+        p.fillRect(x, 0, 36, page.height(), Qt::lightGray);
+      }
+      for (int pos : {0, step}) {
+        p.fillRect(0, pos + top, w, 25, Qt::white);
+        p.fillRect(0, pos + h - bottom - 21, w, 21, Qt::white);
+      }
+    }
+    const auto view = [&](int pos) {
+      QImage   frame = page.copy(0, pos, w, h);
+      QPainter p(&frame);
+      p.fillRect(0, 0, w, top, Qt::darkBlue);
+      p.fillRect(0, h - bottom, w, bottom, Qt::darkGreen);
+      // Two changing side objects wider than the 24 px crop cap.
+      for (int x : {0, w - 36}) { p.fillRect(x, 340, 36, 150, Qt::yellow); }
+      p.end();
+      return frame;
+    };
+    ScrollStitcher stitcher;
+    stitcher.start(view(0));
+    QCOMPARE(stitcher.absorb(view(step)).absorbedRows, step);
+    QCOMPARE(stitcher.fixedTopRows(), top);
+    QCOMPARE(stitcher.fixedBottomRows(), bottom);
+    const QImage out  = stitcher.image();
+    const int    rows = h + step - top - bottom;
+    QCOMPARE(out.size(), QSize(w, rows));
+    QCOMPARE(out.copy(36, 0, w - 72, rows), page.copy(36, top, w - 72, rows));
+  }
+
+  void genuineShortOverlapKeepsBothDirections() {
+    const NumberedChat chat(576, false);
+    // An actual 504 px scroll has the same 51-row overlap as the false
+    // reverse match from 576 to 1632, but the reference digits agree.
+    for (bool reverse : {false, true}) {
+      ScrollStitcher stitcher;
+      stitcher.start(chat.view(reverse ? 576 : 72));
+      const auto result = stitcher.absorb(chat.view(reverse ? 72 : 576));
+      QCOMPARE(result.verdict, ScrollStitcher::Verdict::Absorbed);
+      QCOMPARE(result.dy, reverse ? -504 : 504);
+      QCOMPARE(stitcher.totalDy(), 504);
+    }
+  }
+
+  void distantCardsDoNotCreateShortReverseOverlaps() {
+    const NumberedChat chat(2400, false);
+    // Short apparent overlaps can show a shared heading and a single
+    // differing reference. Exercise both directions at different card phases.
+    for (int start : {384, 408, 448, 480, 544, 576}) {
+      const QImage nearView = chat.view(start);
+      for (int jump : {576,
+                       624,
+                       672,
+                       728,
+                       768,
+                       832,
+                       936,
+                       1024,
+                       1056,
+                       1068,
+                       1088,
+                       1120,
+                       1152,
+                       1200,
+                       1248,
+                       1344,
+                       1440,
+                       1536}) {
+        const QImage farView = chat.view(start + jump);
+        for (bool reverse : {false, true}) {
+          const auto&    a = reverse ? farView : nearView;
+          const auto&    b = reverse ? nearView : farView;
+          ScrollStitcher stitcher;
+          stitcher.start(a);
+          const auto result = stitcher.absorb(b);
+          const auto context
+              = QStringLiteral("start=%1 jump=%2 reverse=%3 dy=%4")
+                    .arg(start)
+                    .arg(jump)
+                    .arg(reverse)
+                    .arg(result.dy);
+          QVERIFY2(result.verdict == ScrollStitcher::Verdict::Rejected,
+                   qPrintable(context));
+          QCOMPARE(stitcher.image(), a);
+        }
+      }
+    }
+  }
+
+  void numberedChatKeepsReferences_data() {
+    QTest::addColumn<QList<int>>("positions");
+    QTest::addColumn<int>("resetAfter");
+    QTest::addColumn<bool>("marker");
+    // All paths start at 384. Reset after absorbing the indicated position.
+    QTest::newRow("C-unmatched-tail") << QList<int>{576, 1344} << -1 << true;
+    QTest::newRow("D-recover-then-reset")
+        << QList<int>{1344, 1216, 1024, 448, 576, 832} << 576 << true;
+    QTest::newRow("F-revisit-top")
+        << QList<int>{192, 0, 0, 192, 384, 640} << -1 << true;
+    QTest::newRow("G-multiple-pages") << QList<int>{2880, 2944} << -1 << true;
+    QTest::newRow("H-false-recovery")
+        << QList<int>{960, 1008, 1072} << -1 << true;
+    QTest::newRow("I-back-one-notch")
+        << QList<int>{1024, 1008, 1024, 1216} << -1 << true;
+    QTest::newRow("J-same-end-in-steps")
+        << QList<int>{576, 768, 1024, 1216} << -1 << true;
+    QTest::newRow("K-return-to-first")
+        << QList<int>{696, 1008, 384} << -1 << true;
+    QTest::newRow("L-two-half-pages") << QList<int>{696, 1008} << -1 << true;
+    QTest::newRow("M-neighboring-step") << QList<int>{704, 1024} << -1 << true;
+    QTest::newRow("R-one-card-at-a-time")
+        << QList<int>{488, 592, 696} << -1 << true;
+    QTest::newRow("S-three-cards-down") << QList<int>{696} << -1 << true;
+    QTest::newRow("T-three-cards-up") << QList<int>{576, 264} << 576 << true;
+    const QList<int> retrace{696, 592, 384, 488, 592, 696};
+    QTest::newRow("U-retrace") << retrace << -1 << true;
+    QTest::newRow("V-reset-and-retrace") << retrace << 384 << true;
+    QTest::newRow("W-real-recovery")
+        << QList<int>{960, 640, 832, 960} << -1 << true;
+    // The outer registration strip is absent on ordinary chat pages.
+    QTest::newRow("no-strip-half-pages")
+        << QList<int>{696, 1008} << -1 << false;
+    // 1632 resembles the first saved frame two message cycles later.
+    QTest::newRow("no-strip-false-history")
+        << QList<int>{576, 1632, 768} << -1 << false;
+  }
+
+  void numberedChatKeepsReferences() {
+    QFETCH(QList<int>, positions);
+    QFETCH(int, resetAfter);
+    QFETCH(bool, marker);
+    const NumberedChat chat(
+        *std::max_element(positions.cbegin(), positions.cend()),
+        marker);
+    // Keep output coordinates independent of the automatic crop decisions.
+    ScrollStitcher::Config cfg;
+    cfg.cropFixedBands    = false;
+    cfg.cropEdgeScrollbar = false;
+    ScrollStitcher stitcher(cfg);
+    int            previous = 384, first = previous, last = previous;
+    stitcher.start(chat.view(previous));
+    for (const int pos : positions) {
+      const QImage frame = chat.view(pos);
+      const int    dy    = pos - previous;
+      if (qAbs(dy) >= chat.body && (pos < first || pos > last)) {
+        // No local overlap and no previously captured viewport here.
+        // A false NoMovement here would replace the last trusted reference.
+        const QImage before = stitcher.image();
+        const auto   result = stitcher.absorb(frame);
+        QCOMPARE(result.verdict, ScrollStitcher::Verdict::Rejected);
+        QCOMPARE(result.absorbedRows, 0);
+        QCOMPARE(stitcher.viewportOffset(), previous - first);
+        QCOMPARE(stitcher.recoveredCount(), 0);
+        QCOMPARE(stitcher.image(), before);
+        continue;
+      }
+      const int oldSpan = last - first;
+      first             = qMin(first, pos);
+      last              = qMax(last, pos);
+      const int  added  = last - first - oldSpan;
+      const auto result = stitcher.absorb(frame);
+      QCOMPARE(result.dy, dy);
+      QCOMPARE(result.absorbedRows, added);
+      if (added) {
+        QCOMPARE(result.verdict, ScrollStitcher::Verdict::Absorbed);
+      } else {
+        QVERIFY(result.verdict == ScrollStitcher::Verdict::ScrolledBack
+                || result.verdict == ScrollStitcher::Verdict::NoMovement);
+      }
+      QCOMPARE(stitcher.viewportOffset(), pos - first);
+      QCOMPARE(stitcher.totalDy(), last - first);
+      // Check every note, message and reference across every seam. Only the
+      // rightmost 110 px can contain the independently moving position badge.
+      const int w = chat.width - 110, h = chat.body + last - first;
+      QCOMPARE(stitcher.image().copy(0, chat.top, w, h),
+               chat.page.copy(0, first + chat.top, w, h));
+      previous = pos;
+      if (pos == resetAfter) {
+        stitcher.start(frame);
+        first = last = pos;
+        QCOMPARE(stitcher.viewportOffset(), 0);
+        QCOMPARE(stitcher.image(), frame);
+      }
+    }
+  }
+
+  void periodicRowsNeedUniqueEvidence_data() {
+    QTest::addColumn<int>("step");
+    QTest::addColumn<bool>("distinct");
+    QTest::newRow("80-vs-minus-20") << 80 << true;
+    QTest::newRow("120-vs-20") << 120 << true;
+    QTest::newRow("indistinguishable-periods") << 80 << false;
+  }
+
+  void periodicRowsNeedUniqueEvidence() {
+    QFETCH(int, step);
+    QFETCH(bool, distinct);
+    constexpr int width = 256, h = 420, period = 100;
+    const QImage  tile = makeTexture(width, period);
+    QImage        page(width, 6 * period, QImage::Format_RGB32);
+    {
+      QPainter painter(&page);
+      for (int y = 0; y < page.height(); y += period) {
+        painter.drawImage(0, y, tile);
+        // A trimmed mean can discard all six rows that identify each tile.
+        if (distinct) {
+          painter.drawImage(0, y + 5, makeTexture(width, 6, unsigned(y + 23)));
+        }
+      }
+    }
+    const auto first = page.copy(0, 0, width, h);
+    const auto next  = page.copy(0, step, width, h);
+    QVERIFY(first != next);
+    ScrollStitcher stitcher;
+    stitcher.start(first);
+    const auto result = stitcher.absorb(next);
+    if (!distinct) {
+      // Both directions fit perfectly. Do not invent an extension.
+      QVERIFY(result.verdict == ScrollStitcher::Verdict::Rejected
+              || result.verdict == ScrollStitcher::Verdict::NoMovement);
+      QCOMPARE(result.absorbedRows, 0);
+      QCOMPARE(stitcher.viewportOffset(), 0);
+      QCOMPARE(stitcher.image(), first);
+      return;
+    }
+    QCOMPARE(result.verdict, ScrollStitcher::Verdict::Absorbed);
+    QCOMPARE(result.dy, step);
+    QCOMPARE(result.absorbedRows, step);
+    QCOMPARE(stitcher.image(), page.copy(0, 0, width, h + step));
   }
 
   void repetitiveCardListStitchesWithoutAliasingOrFalseRollback() {
@@ -597,6 +1485,36 @@ private slots:
                                                                     popup,
                                                                     screen);
     QVERIFY(!nonePos.has_value());
+  }
+
+  void scrollBorderHonoursWorkAreaAndScreenEdges() {
+    const QRect screen(0, 0, 1600, 1000);
+    const QRect work(0, 0, 1600, 952);
+    const QRect partial(257, 46, 1342, 906);
+    const auto  outside
+        = RecordingIndicator::computeScrollBorderRects(partial, screen, false);
+    QVERIFY(!outside.isEmpty());
+    for (const auto& r : outside) {
+      QVERIFY(screen.contains(r));
+      QVERIFY(!partial.intersects(r));
+    }
+    for (const auto& selection : {work, screen, partial}) {
+      const auto edges = RecordingIndicator::computeScrollBorderRects(selection,
+                                                                      screen,
+                                                                      true);
+      QCOMPARE(edges.size(), 4);
+      for (const auto& r : edges) {
+        QVERIFY(screen.contains(r));
+        QVERIFY(qMin(r.width(), r.height()) <= 4);
+      }
+    }
+    QVERIFY(RecordingIndicator::computeScrollBorderRects(screen, screen, false)
+                .isEmpty());
+    const auto negative = RecordingIndicator::computeScrollBorderRects(
+        QRect(-1180, 30, 900, 700),
+        QRect(-1200, 0, 1200, 800),
+        false);
+    QCOMPARE(negative.size(), 4);
   }
 
   void recordingIndicatorStaysOutsideOrHidesOnFullscreen() {

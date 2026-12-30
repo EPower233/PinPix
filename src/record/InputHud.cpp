@@ -1,3 +1,27 @@
+#ifdef _WIN32
+#include "record/InputHud.h"
+
+namespace pinpix {
+
+InputHudOverlay::InputHudOverlay(QObject* parent) : QObject(parent) {}
+InputHudOverlay::~InputHudOverlay() = default;
+void InputHudOverlay::setRegion(const QRectF&, double) {}
+void InputHudOverlay::setEnabled(bool) { m_enabled = false; }
+void InputHudOverlay::start() {}
+void InputHudOverlay::stop() {}
+void InputHudOverlay::clear() {}
+void InputHudOverlay::recordClick(const QPointF&, Qt::MouseButton, qint64) {}
+void InputHudOverlay::recordKey(const QString&, qint64) {}
+void InputHudOverlay::compositeOnto(QImage&, qint64) const {}
+QString InputHudOverlay::formatKeyEvent(int, Qt::KeyboardModifiers,
+                                        const QString&) { return {}; }
+bool InputHudOverlay::evdevAvailable() { return false; }
+QString InputHudOverlay::evdevKeyName(unsigned short) { return {}; }
+bool InputHudOverlay::eventFilter(QObject*, QEvent*) { return false; }
+
+}  // namespace pinpix
+
+#else
 #include "record/InputHud.h"
 
 #include "util/Log.h"
@@ -490,3 +514,4 @@ void InputHudOverlay::compositeOnto(QImage& frame, qint64 elapsedMs) const {
 }
 
 }  // namespace pinpix
+#endif  // _WIN32

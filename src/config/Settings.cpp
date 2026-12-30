@@ -651,7 +651,7 @@ void Settings::setPinRestoreSession(bool value) {
 
 // ── Global Hotkeys & Screen Recording Settings ───────────────────
 QString Settings::hotkey() const {
-  return QSettings().value(QLatin1String(kHotkey), QString()).toString();
+  return QSettings().value(QLatin1String(kHotkey), QStringLiteral("Ctrl+Alt+P")).toString();
 }
 void Settings::setHotkey(const QString& value) {
   QSettings().setValue(QLatin1String(kHotkey), value);
@@ -782,7 +782,7 @@ void Settings::setRecordWebcamCorner(int corner) {
 
 // ── UI, Tray, Multi-Hotkey, Ignore List & Pin Gestures ───────────
 bool Settings::trayPersistent() const {
-  return readBool(kTrayPersistent, true);
+  return true;
 }
 void Settings::setTrayPersistent(bool value) {
   QSettings().setValue(QLatin1String(kTrayPersistent), value);

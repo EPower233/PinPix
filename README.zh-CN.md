@@ -1,5 +1,7 @@
 # PinPix
 
+> **Windows x64 预发布版 4** · [下载、使用和构建说明](WINDOWS.md)。此标签保留 Windows 移植版源码，下方功能与打包指南适用于 [Linux 正式版](https://github.com/EPower233/PinPix/tree/main)。
+
 [English](README.md) | 简体中文 · [中文源码导读](docs/SOURCE_GUIDE.zh-CN.md) · [Source guide](docs/SOURCE_GUIDE.md)
 
 PinPix 是一款使用 **Qt 6 / C++20** 编写的 Linux 原生截图、标注、桌面贴图、离线 AI 识别与录屏工具，采用 **Wayland 优先**架构（深度适配 KDE Plasma 6 / KWin、Hyprland / Sway / Niri、GNOME / COSMIC），同时提供完整的 X11 桌面支持。
@@ -29,6 +31,8 @@ PinPix 为独立实现的 MIT 开源项目，参考 PixPin 的交互习惯进行
   - 表格识别导出 CSV / `.xlsx`、文档版面还原 Markdown / `.docx`、ZXing 1D/2D 条码识别、文本与原位图片翻译。
 - **长截图、拼图、录屏与脚本自动化**
   - 纵向/横向长截图（SSE2 加速重叠对齐、固定栏裁剪、支持超 32k 像素）与自由多图拼图工作台。
+  - 框选后按 `Ctrl+L` 开始长截图，可以向上或向下滚动。拖动状态文字可移动浮条，点击缩略图可收起预览，点“预览”可重新打开。先点击浮条，再在 5 秒内按两次 `R`，即可放弃已有进度，从当前位置重新截取。
+  - 浮条亮红灯时，当前画面还没接上。请滚回预览显示的位置，再慢慢滚动。此时点“完成”可以选择继续截图或仅保留已接上的部分。常驻模式下也可再次按截图快捷键结束。命令行遇到部分成图会输出 `SCROLL partial`，退出码为 `5`。单次截图无法显示浮条时，请缩小选区或用 `--scroll-ms` 指定时长。
   - 流水线区域录屏（PipeWire / ScreenShot2 / X11 MIT-SHM），支持 MP4 / GIF / 动态 WebP、双轨混音、键鼠 HUD、V4L2 摄像头画中画、录后裁剪/变速编辑与崩溃恢复。
   - 内置 `QJSEngine` 快捷动作脚本（`--run-script` / `--script-file` / 自定义托盘菜单）。
 - **国际化**：英文原生源码，内置简体中文翻译（`pinpix_zh_CN.ts`），支持 `--lang` 与设置界面实时切换，以及 `~/.local/share/pinpix/i18n/` 扩展语言包。

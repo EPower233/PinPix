@@ -1,5 +1,7 @@
 # PinPix
 
+> **Windows x64 Preview 4** · [Download and build instructions](WINDOWS.md). This tag contains the Windows port. The feature and packaging guide below describes the [Linux edition](https://github.com/EPower233/PinPix/tree/main).
+
 English | [简体中文](README.zh-CN.md) · [Source guide](docs/SOURCE_GUIDE.md) · [中文源码导读](docs/SOURCE_GUIDE.zh-CN.md)
 
 A native Qt 6 / C++20 screenshot, annotation, desktop pinning, offline OCR/AI, and screen recording suite for Linux. Designed Wayland-first (KDE Plasma 6 / KWin, wlroots/Smithay compositors, GNOME / COSMIC via XDG Desktop Portal) with full X11 desktop support.
@@ -29,6 +31,8 @@ PinPix is an independent MIT-licensed implementation inspired by the workflow an
   - Table extraction to CSV / `.xlsx`, document layout export to Markdown / `.docx`, ZXing 1D/2D barcode scanning, and text/in-place image translation.
 - **Scrolling capture, image stitcher, recording & scripting**:
   - Vertical and horizontal scrolling screenshots (SSE2-accelerated overlap alignment, fixed-bar cropping, >32k px support) and a freeform multi-image stitcher.
+  - Select a region and press `Ctrl+L` to capture in either direction. Drag the status text to move the bar. Click the thumbnail to hide it and **Preview** to reopen it. With the bar focused, press `R` twice within five seconds to discard progress and restart here.
+  - A red indicator means the current view is missing. Scroll back to the view shown in the preview, then scroll slowly. **Done** lets you resume or keep just the matched part. In resident mode the screenshot shortcut also finishes capture. The CLI reports `SCROLL partial` and exits with code `5` for incomplete output. If the bar cannot be shown in a one-shot capture, select a smaller area or set `--scroll-ms`.
   - Pipelined screen recording (PipeWire / ScreenShot2 / X11 MIT-SHM) to MP4, GIF, or animated WebP with dual-track audio mixing, key/mouse HUD, V4L2 webcam PiP, post-recording trim/crop/speed editor, and crash recovery.
   - Built-in `QJSEngine` shortcut scripting (`--run-script` / `--script-file` / custom tray actions).
 - **Internationalization**: English native UI and CLI with embedded Simplified Chinese (`pinpix_zh_CN.ts`), runtime switching via `--lang` or Settings, and drop-in `.ts`/`.qm` translations under `~/.local/share/pinpix/i18n/`.

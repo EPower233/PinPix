@@ -2,16 +2,17 @@
 // dependencies).
 //
 // Algorithm overview:
+//   - Exact overlap: require a unique full-width translation across the
+//     search range. Unresolved repetitions leave the trusted viewport intact.
 //   - Coarse search: dense grid over [-maxDy, maxDy] without row-mean
 //   prefiltering
 //     (row signatures produce false peaks on periodic layouts and miss true
 //     offsets when fixed headers/footers are present).
-//   - Scoring: full-width anchor rows in the middle 80% of the overlap using a
-//   trimmed
-//     mean to reject moving scrollbars, animations, and cursors.
+//   - Scoring: a trimmed mean on central anchor rows limits the impact of
+//     moving scrollbars, animations, and cursors.
 //   - Refinement: pixel-accurate search around the top coarse basins.
-//   - Rejection: absolute residual of the best match filters out unaligned
-//   frames.
+//   - Verification: check full-width strokes, motion evidence and rival
+//     translations before accepting a low residual or a stationary frame.
 //
 // Responsibilities:
 //   1. align()           Displacement alignment between two frames.
@@ -35,6 +36,7 @@ struct ScrollAlign {
   double residual = -1;  ///< Best candidate absolute residual (0 = exact match;
                          ///< higher = less reliable).
   int    candidates = 0;
+  bool   ambiguous  = false;  ///< Two independent translations tie.
   double confidence
       = 0;  ///< (secondBest - best) / secondBest; diagnostic only.
 };
@@ -67,7 +69,7 @@ public:
     Absorbed,      ///< Appended new content.
     NoMovement,    ///< No meaningful scroll (dy ~ 0).
     Rejected,      ///< Residual too high; frame skipped.
-    ScrolledBack,  ///< Scrolled backward (dy < 0); not appended by default.
+    ScrolledBack,  ///< Revisited already captured rows moving backward.
     TooTall,       ///< Reached maxHeight limit.
   };
 
@@ -90,14 +92,14 @@ public:
   /// Absorbs the next frame according to alignment verdict.
   AbsorbResult absorb(const QImage& frame);
 
-  /// Renders the stitched image (bounded by memory limits; use saveLongImage,
-  /// encodeLongPng, or exportTiledChunks for untruncated ultra-long output).
+  /// Renders a complete image or returns null above the memory budget.
+  /// Use saveLongImage, encodeLongPng, or exportTiledChunks for large output.
   QImage image() const;
   /// Final output dimensions after fixed-band, scrollbar, and manual trimming.
   QSize outputSize() const;
   bool  exceedsQImageLimit() const {
     const QSize sz = outputSize();
-    return sz.width() > 32767 || sz.height() > 32767;
+    return sz.width() > 32767 || sz.height() > 32767 || overImageBudget(sz);
   }
   /// Downsampled live preview highlighting the most recently stitched region.
   QImage previewThumbnail(int maxWidth = 180, int maxHeight = 320) const;
@@ -106,7 +108,7 @@ public:
   /// Lossless streaming PNG encoder without the 32767 px QPainter limit.
   bool encodeLongPng(QByteArray* outBytes, QString* error = nullptr) const;
   /// Saves the full untruncated image (streams PNG or merges tiled chunks via
-  /// ffmpeg when >32767 px).
+  /// ffmpeg when over the dimension or allocation limit).
   bool saveLongImage(const QString& path, QString* error = nullptr) const;
   /// Manual head/tail trim in pixels (top/bottom in vertical mode, left/right
   /// in horizontal mode).
@@ -116,38 +118,55 @@ public:
   /// Current raw stitched length along the scroll axis before fixed-band
   /// cropping.
   int height() const;
-  /// Cumulative absorbed displacement in rows.
+  /// Distance between the two outermost viewports, including head growth.
   int totalDy() const { return m_totalDy; }
   /// Detected crop metrics and statistics for diagnostics.
-  int fixedTopRows() const {
-    return m_topConflict < m_fixedTop ? m_fixedTop : 0;
-  }
-  int fixedBottomRows() const {
-    return m_bottomConflict < m_fixedBottom ? m_fixedBottom : 0;
-  }
+  int             fixedTopRows() const { return m_fixedTop; }
+  int             fixedBottomRows() const { return m_fixedBottom; }
   QPair<int, int> edgeCropColumns() const { return detectEdgeColumns(); }
   int             frameCount() const { return m_frameCount; }
   /// Retained pixel memory in bytes, including rollback reference, excluding
   /// caller inputs and image() output.
-  qint64  retainedImageBytes() const;
-  int     rejectedCount() const { return m_rejected; }
-  int     noMovementCount() const { return m_noMovement; }
-  int     scrolledBackCount() const { return m_scrolledBack; }
+  qint64 retainedImageBytes() const;
+  void   noteRepeatedRejection() { ++m_rejected; }
+  int    rejectedCount() const { return m_rejected; }
+  int    noMovementCount() const { return m_noMovement; }
+  int    scrolledBackCount() const { return m_scrolledBack; }
+  int    recoveredCount() const { return m_recovered; }
+  int    viewportOffset() const { return m_previousOffset; }
+  /// Last confirmed full viewport in display orientation, for recovery UI.
+  QImage  trustedViewport() const { return denormalizeOutput(m_previous); }
   QString report() const;
 
   /// Aligns two frames (static for unit testing).
   static ScrollAlign align(const QImage& prev, const QImage& next, int maxDy);
 
 private:
-  static int      firstDifferentRow(const QImage& reference,
-                                    const QImage& next,
-                                    int           limit,
-                                    bool          bottom,
-                                    int           dy);
-  QImage          normalizeInput(const QImage& frame) const;
-  QImage          denormalizeOutput(const QImage& verticalImage) const;
-  void            trimToOffset(int targetOffset);
-  void            appendFrame(const QImage& next, int offset);
+  static bool overImageBudget(const QSize& size) {
+    constexpr qint64 maxPixels = (512LL * 1024 * 1024) / sizeof(QRgb);
+    return qint64(size.width()) * size.height() > maxPixels;
+  }
+  static int firstDifferentRow(const QImage& reference,
+                               const QImage& next,
+                               int           limit,
+                               bool          bottom);
+  QImage     normalizeInput(const QImage& frame) const;
+  QImage     denormalizeOutput(const QImage& verticalImage) const;
+  void       trimToOffset(int targetOffset, const QImage& next);
+  // A slice maps a contiguous interval of the output to original source pixels.
+  struct Slice {
+    const QImage* frame;
+    int           src;
+    int           dst;
+    int           rows;
+  };
+  QVector<Slice> slices(int top, int visible) const;
+  void           setTail(const QImage& next, int offset, int seam);
+  int            seamRow(int step) const;
+  void           appendFrame(const QImage& next, int offset);
+  void           prependFrame(const QImage& next, int rows);
+  void observeOverlap(const QImage& earlier, const QImage& later, int dy);
+  int  locateInCanvas(const QImage& next, double* residual) const;
   QPair<int, int> detectEdgeColumns() const;
   /// Per-column mismatch rate across overlapping rows.
   QVector<double> columnMismatchRates(const QImage& prev,
@@ -155,18 +174,13 @@ private:
                                       int           dy) const;
 
   Config m_config;
-  // First frame is kept for band detection, last two for small-step coalescing,
-  // and middle frames trimmed to used prefixes.
+  // Full outer viewports allow growth at either end. Interior images contain
+  // only the rows between adjacent seams, never copies of the fixed chrome.
   QVector<QImage> m_frames;
-  QVector<int> m_offsets;  ///< Strictly increasing start row of each retained
-                           ///< frame in the stitched canvas.
-  int m_frameCount  = 0;
-  int m_fixedTop    = 0;
-  int m_fixedBottom = 0;
-  // Earliest row from each edge showing post-alignment differences; uniform
-  // margins are not cropped.
-  int             m_topConflict    = 0;
-  int             m_bottomConflict = 0;
+  QVector<int>    m_starts;  ///< First owned raw canvas row of each strip.
+  int             m_frameCount  = 0;
+  int             m_fixedTop    = 0;
+  int             m_fixedBottom = 0;
   QVector<double> m_worstRates;
   QImage
       m_previous;  ///< Last trusted frame (rejected frames do not update this).
@@ -179,6 +193,7 @@ private:
   int m_rejected       = 0;
   int m_noMovement     = 0;
   int m_scrolledBack   = 0;
+  int m_recovered      = 0;
 };
 
 }  // namespace pinpix

@@ -7,19 +7,17 @@
 #include <QScopeGuard>
 #include <QStandardPaths>
 
+#include <QDir>
+#include <QTemporaryFile>
+#include <qt_windows.h>
 #include <fcntl.h>
-#include <sys/file.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <cerrno>
-#include <cstdio>
+#include <io.h>
 #include <utility>
 
 namespace pinpix {
 namespace {
 
 constexpr char    kFile[]        = "pins.pks";
-constexpr char    kPending[]     = ".pins.pks.pending";
 constexpr char    kMagic[]       = "PinPix-S";
 constexpr char    kLegacyMagic[] = "PinKDE-S";
 constexpr int     kMagicSize     = sizeof(kMagic) - 1;
@@ -35,101 +33,87 @@ bool fail(QString* error, const QString& message) {
 
 enum class Status { Missing, Ready, Unsafe };
 
-// Locate and pin directory step-by-step; subsequent ops use only this dirfd and
-// two constant filenames. Directory lock also protects temp files left by
-// crashes against concurrent cleanup of an active write.
-class SessionDirectory {
-public:
+// Keep each directory open without delete sharing while accessing the cache.
+// Refuse redirected parents, mapped network drives and relative paths.
+struct SessionDirectory {
   SessionDirectory() = default;
   Q_DISABLE_COPY(SessionDirectory)
+  QList<HANDLE> handles;
+  QString path;
   ~SessionDirectory() {
-    if (fd >= 0) { ::close(fd); }
+    for (auto h : handles) { CloseHandle(h); }
   }
 
   Status open(const QString& root, bool create) {
-    if (!root.startsWith(u'/') || root.contains(QChar::Null)) {
+    const QString absolute = QDir::fromNativeSeparators(root);
+    if (absolute.size() < 4 || absolute.mid(1, 2) != QLatin1String(":/")
+        || absolute.contains(QChar::Null) || absolute.indexOf(u':', 2) >= 0
+        || GetDriveTypeW(QDir::toNativeSeparators(absolute.left(3))
+                             .toStdWString().c_str()) != DRIVE_FIXED) {
       return Status::Unsafe;
     }
-    const auto parts
-        = (root + QStringLiteral("/session")).split(u'/', Qt::SkipEmptyParts);
-    if (parts.size() < 2 || parts.contains(QStringLiteral(".."))
-        || parts.contains(QStringLiteral("."))) {
-      return Status::Unsafe;
-    }
-    constexpr int flags = O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY;
-    fd                  = ::open("/", flags);
-    if (fd < 0) { return Status::Unsafe; }
-    for (qsizetype i = 0; i < parts.size(); ++i) {
-      const auto name = QFile::encodeName(parts.at(i));
-      int        next = ::openat(fd, name.constData(), flags);
-      if (next < 0 && create && errno == ENOENT) {
-        if (::mkdirat(fd, name.constData(), 0700) != 0 && errno != EEXIST) {
-          return Status::Unsafe;
-        }
-        next = ::openat(fd, name.constData(), flags);
+    path = absolute.left(2);
+    const auto parts = (absolute.mid(3) + QStringLiteral("/session"))
+                           .split(u'/', Qt::SkipEmptyParts);
+    for (const auto& part : parts) {
+      if (part.endsWith(u'.') || part.endsWith(u' ')) { return Status::Unsafe; }
+      path += u'/';
+      path += part;
+      const auto native = QDir::toNativeSeparators(path).toStdWString();
+      if (create && GetFileAttributesW(native.c_str()) == INVALID_FILE_ATTRIBUTES
+          && !CreateDirectoryW(native.c_str(), nullptr)
+          && GetLastError() != ERROR_ALREADY_EXISTS) {
+        return Status::Unsafe;
       }
-      if (next < 0) {
-        return !create && errno == ENOENT ? Status::Missing : Status::Unsafe;
+      const auto h = CreateFileW(native.c_str(), FILE_READ_ATTRIBUTES,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                 OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+                                 | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+      if (h == INVALID_HANDLE_VALUE) {
+        const auto e = GetLastError();
+        return !create && (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND)
+                   ? Status::Missing : Status::Unsafe;
       }
-      ::close(fd);
-      fd = next;
-      // App data dir must not be group/world-writable; session dir must be
-      // owner-only readable.
-      if (i >= parts.size() - 2) {
-        struct stat  info{};
-        const mode_t forbidden = i == parts.size() - 1 ? 0077 : 0022;
-        if (::fstat(fd, &info) != 0 || info.st_uid != ::geteuid()
-            || (info.st_mode & forbidden)) {
-          return Status::Unsafe;
-        }
+      handles.append(h);
+      BY_HANDLE_FILE_INFORMATION info{};
+      if (!GetFileInformationByHandle(h, &info)
+          || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+          || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return Status::Unsafe;
       }
     }
-    return ::flock(fd, LOCK_EX | LOCK_NB) == 0 ? Status::Ready : Status::Unsafe;
+    return Status::Ready;
   }
 
-  int fd = -1;
+  QString target() const { return QDir(path).filePath(QString::fromLatin1(kFile)); }
 };
 
-bool attach(QFile& file, int fd, QIODevice::OpenMode mode) {
-  if (fd < 0) { return false; }
-  if (file.open(fd, mode, QFileDevice::AutoCloseHandle)) { return true; }
-  ::close(fd);
-  return false;
-}
-
-// Even on matching filename, refuse to overwrite or delete symlinks,
-// non-regular files, or unrecognized content.
-Status openManaged(int dir, const char* name, QFile& file) {
-  struct stat info{};
-  if (::fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) != 0) {
-    return errno == ENOENT ? Status::Missing : Status::Unsafe;
+Status openManaged(const QString& path, QFile& file, bool deleting = false) {
+  const auto native = QDir::toNativeSeparators(path).toStdWString();
+  const auto h = CreateFileW(native.c_str(), GENERIC_READ | (deleting ? DELETE : 0),
+                             0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT,
+                             nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    return GetLastError() == ERROR_FILE_NOT_FOUND ? Status::Missing : Status::Unsafe;
   }
-  if (!S_ISREG(info.st_mode) || info.st_nlink != 1 || info.st_uid != ::geteuid()
-      || (info.st_mode & 0077)) {
+  auto close = qScopeGuard([h] { CloseHandle(h); });
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info)
+      || (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+      || info.nNumberOfLinks != 1) {
     return Status::Unsafe;
   }
-  struct stat opened{};
-  if (!attach(
-          file,
-          ::openat(dir, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK),
-          QIODevice::ReadOnly)
-      || ::fstat(file.handle(), &opened) != 0 || info.st_dev != opened.st_dev
-      || info.st_ino != opened.st_ino) {
+  const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDONLY | _O_BINARY);
+  if (fd < 0) { return Status::Unsafe; }
+  close.dismiss();
+  if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+    _close(fd);
     return Status::Unsafe;
   }
-  const QByteArray magic = file.read(kMagicSize);
-  if (magic != QByteArrayView(kMagic, kMagicSize)
-      && magic != QByteArrayView(kLegacyMagic, kMagicSize)) {
-    return Status::Unsafe;
-  }
-  return Status::Ready;
-}
-
-bool removeManaged(int dir, const char* name) {
-  QFile        file;
-  const Status status = openManaged(dir, name, file);
-  return status == Status::Missing
-         || (status == Status::Ready && ::unlinkat(dir, name, 0) == 0);
+  const auto magic = file.read(kMagicSize);
+  return magic == QByteArrayView(kMagic, kMagicSize)
+             || magic == QByteArrayView(kLegacyMagic, kMagicSize)
+         ? Status::Ready : Status::Unsafe;
 }
 
 bool validStringField(const QString& value) {
@@ -311,31 +295,20 @@ bool PinSession::save(const QVector<PinState>& pins, QString* error) {
   if (!fits(pins, error)) { return false; }
   if (pins.isEmpty()) { return clear(error); }
   SessionDirectory dir;
-  QFile            previous;
-  if (dir.open(m_root, true) != Status::Ready
-      || openManaged(dir.fd, kFile, previous) == Status::Unsafe
-      || !removeManaged(dir.fd, kPending)) {
-    return fail(error,
-                i18n::tr("Cannot safely access pin session directory. Please "
-                         "check permissions or try again later."));
+  if (dir.open(m_root, true) != Status::Ready) {
+    return fail(error, i18n::tr("Cannot safely access pin session directory."));
   }
-  const int fd = ::openat(dir.fd,
-                          kPending,
-                          O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW,
-                          0600);
-  if (fd < 0) {
-    return fail(error, i18n::tr("Failed to create pin session file."));
+  // A successful restore consumes the cache. Never replace a file left by a
+  // concurrent instance or a failed restore.
+  QTemporaryFile file(QDir(dir.path).filePath(QStringLiteral(".pins-XXXXXX")));
+  if (!file.open() || !writeSession(file, pins) || !file.flush()
+      || file.handle() < 0 || _commit(file.handle()) != 0) {
+    return fail(error, i18n::tr("Failed to save pin session."));
   }
-  auto  cleanup = qScopeGuard([&] { ::unlinkat(dir.fd, kPending, 0); });
-  QFile file;
-  if (!attach(file, fd, QIODevice::WriteOnly) || !writeSession(file, pins)
-      || !file.flush() || ::fsync(fd) != 0
-      || ::renameat(dir.fd, kPending, dir.fd, kFile) != 0) {
-    return fail(error,
-                i18n::tr("Failed to save pin session; check pin contents, "
-                         "size, and disk space."));
+  if (!file.rename(dir.target())) {
+    return fail(error, i18n::tr("Failed to save pin session. Existing cache preserved."));
   }
-  cleanup.dismiss();
+  file.setAutoRemove(false);
   return true;
 }
 
@@ -346,7 +319,7 @@ QVector<PinState> PinSession::load(QString* error) const {
   if (status == Status::Missing) { return {}; }
   QFile      file;
   const auto current = status == Status::Ready
-                           ? openManaged(dir.fd, kFile, file)
+                           ? openManaged(dir.target(), file)
                            : Status::Unsafe;
   if (current == Status::Missing) { return {}; }
   QVector<PinState> pins;
@@ -365,9 +338,17 @@ bool PinSession::clear(QString* error) {
   const auto       status = dir.open(m_root, false);
   if (status == Status::Missing) { return true; }
   if (status == Status::Ready) {
-    const bool current = removeManaged(dir.fd, kFile);
-    const bool pending = removeManaged(dir.fd, kPending);
-    if (current && pending) { return true; }
+    QFile file;
+    const auto state = openManaged(dir.target(), file, true);
+    if (state == Status::Missing) { return true; }
+    if (state == Status::Ready) {
+      const auto h = reinterpret_cast<HANDLE>(_get_osfhandle(file.handle()));
+      FILE_DISPOSITION_INFO disposition{TRUE};
+      if (SetFileInformationByHandle(h, FileDispositionInfo, &disposition,
+                                     sizeof(disposition))) {
+        return true;
+      }
+    }
   }
   return fail(error,
               i18n::tr("Cannot safely clear pin session. Please check the "

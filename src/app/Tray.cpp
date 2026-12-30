@@ -139,17 +139,6 @@ void Tray::populateMenu() {
   m_menu->addSeparator();
   QAction* settingsAction = m_menu->addAction(i18n::tr("Settings…"));
   connect(settingsAction, &QAction::triggered, this, &Tray::settingsRequested);
-  QAction* keysAction = m_menu->addAction(i18n::tr("KDE Shortcut Settings…"));
-  connect(keysAction,
-          &QAction::triggered,
-          this,
-          &Tray::shortcutSettingsRequested);
-  QAction* portalKeyAction
-      = m_menu->addAction(i18n::tr("Register Global Shortcuts (Request Now)…"));
-  connect(portalKeyAction,
-          &QAction::triggered,
-          this,
-          &Tray::portalHotkeyRequested);
   m_menu->addSeparator();
   QAction* quitAction = m_menu->addAction(i18n::tr("Quit PinPix"));
   connect(quitAction, &QAction::triggered, this, &Tray::quitRequested);

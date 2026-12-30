@@ -28,11 +28,6 @@ set(PINPIX_CORE_SOURCES
     util/OoxmlWriter.cpp
     platform/FloatingSurface.cpp
     backend/BackendFactory.cpp
-    backend/wayland/KWinBridge.cpp
-    backend/wayland/PortalWaylandBackend.cpp
-    backend/wayland/ScreenShot2.cpp
-    backend/wayland/WaylandBackend.cpp
-    backend/wayland/WlrootsBackend.cpp
     overlay/Overlay.cpp
     overlay/OverlayLoupe.cpp
     overlay/OverlayPaint.cpp
@@ -50,7 +45,6 @@ set(PINPIX_CORE_SOURCES
     editor/AnnotationRenderer.cpp
     editor/AnnotationCanvas.cpp
     editor/EditorWindow.cpp
-    hotkey/GlobalShortcutsPortal.cpp
     ocr/OcrEngine.cpp
     ui/OcrWindow.cpp
     ocr/FormulaOnnxEngine.cpp
@@ -130,11 +124,6 @@ set(PINPIX_HEADERS
     platform/FloatingSurface.h
     backend/CaptureBackend.h
     backend/BackendFactory.h
-    backend/wayland/KWinBridge.h
-    backend/wayland/PortalWaylandBackend.h
-    backend/wayland/ScreenShot2.h
-    backend/wayland/WaylandBackend.h
-    backend/wayland/WlrootsBackend.h
     overlay/Overlay.h
     overlay/OverlayLoupe.h
     overlay/OverlayStyle.h
@@ -150,7 +139,6 @@ set(PINPIX_HEADERS
     editor/AnnotationRenderer.h
     editor/AnnotationCanvas.h
     editor/EditorWindow.h
-    hotkey/GlobalShortcutsPortal.h
     ocr/OcrEngine.h
     ui/OcrWindow.h
     ui/StructuredOcrDialogs.h
@@ -209,7 +197,7 @@ add_library(pinpix_core STATIC ${PINPIX_CORE_SOURCES} ${PINPIX_HEADERS})
 target_include_directories(pinpix_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(pinpix_core PUBLIC
     Qt6::Concurrent Qt6::PrintSupport ZXing::ZXing
-    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::DBus Qt6::Network
+    Qt6::Core Qt6::Gui Qt6::Widgets user32 gdi32 dwmapi ole32 shell32 Qt6::Network
 )
 if(Qt6Qml_FOUND)
     target_link_libraries(pinpix_core PUBLIC Qt6::Qml)
@@ -250,7 +238,9 @@ qt_add_resources(pinpix_core "kwinscript"
           "${CMAKE_SOURCE_DIR}/resources/i18n/pinpix_zh_CN.ts"
 )
 
-add_executable(pinpix main.cpp)
+target_precompile_headers(pinpix_core PRIVATE <QApplication> <QImage> <QWidget> <QPainter> <QFile> <QTimer> <QDir> <QSettings> <QPointer> <QStringList> <algorithm> <cmath> <memory> <functional>)
+add_executable(pinpix WIN32 main.cpp pinpix.rc)
+set_target_properties(pinpix PROPERTIES OUTPUT_NAME "PinPix")
 target_link_libraries(pinpix PRIVATE pinpix_core)
 
 if(PINPIX_BUILD_PROBES)

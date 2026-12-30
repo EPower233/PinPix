@@ -4,8 +4,8 @@
 #include "util/LatexRenderer.h"
 
 #include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <io.h>
+#include <qt_windows.h>
 #include <QBuffer>
 #include <QClipboard>
 #include <QDeadlineTimer>
@@ -20,10 +20,8 @@
 #include <QPainter>
 #include <QPalette>
 #include <QPixmap>
-#include <QProcess>
 #include <QRegularExpression>
 #include <QScopeGuard>
-#include <QStandardPaths>
 #include <QTextLayout>
 #include <QUrl>
 #include <QtEndian>
@@ -130,53 +128,64 @@ PinPayload decode(QByteArray bytes, QString* error) {
 
 bool safeUrl(const QUrl& url) {
   const QString path = url.toLocalFile();
+  // Only drive-qualified paths. Exclude UNC, device namespaces, NTFS streams
+  // and alternate separators that could bypass component validation.
+  static const QRegularExpression drive(QStringLiteral("^[A-Za-z]:/"));
   return url.isValid() && url.isLocalFile() && url.authority().isEmpty()
-         && !url.hasFragment() && !url.hasQuery() && path.startsWith(u'/')
-         && !path.startsWith(QLatin1String("//")) && !path.endsWith(u'/')
-         && !path.contains(QChar::Null)
+         && !url.hasFragment() && !url.hasQuery() && drive.match(path).hasMatch()
+         && !path.contains(u'\\') && path.indexOf(u':', 2) < 0
+         && !path.endsWith(u'/') && !path.contains(QChar::Null)
          && !path.contains(QChar::ReplacementCharacter) && path.size() <= 4096
          && path.isValidUtf16();
 }
 
-// Pin directories by descriptor. Check the final entry without following links,
-// then verify the opened descriptor before reading. File lists need no data
-// reads.
 bool regularFile(const QString& path, QFile* file, QDeadlineTimer deadline) {
-  const auto parts = path.split(u'/', Qt::SkipEmptyParts);
-  if (parts.isEmpty() || parts.size() > 256
-      || parts.contains(QStringLiteral(".."))) {
+  const auto parts = path.mid(3).split(u'/');
+  if (parts.isEmpty() || parts.size() > 256) { return false; }
+  const auto root = QDir::toNativeSeparators(path.left(3)).toStdWString();
+  const UINT drive = GetDriveTypeW(root.c_str());
+  if (drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE && drive != DRIVE_RAMDISK) {
     return false;
   }
-  constexpr int flags = O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW;
-  int           dir   = ::open("/", flags);
-  if (dir < 0) { return false; }
-  const auto close = qScopeGuard([&] { ::close(dir); });
-  for (qsizetype i = 0; i < parts.size() - 1; ++i) {
-    if (deadline.hasExpired()) { return false; }
-    const int next
-        = ::openat(dir, QFile::encodeName(parts.at(i)).constData(), flags);
-    if (next < 0) { return false; }
-    ::close(dir);
-    dir = next;
+  QString native = QStringLiteral("\\\\?\\") + path.left(2);
+  for (const auto& part : parts) {
+    if (deadline.hasExpired() || part.isEmpty() || part.endsWith(u'.')
+        || part.endsWith(u' ')) {
+      return false;
+    }
+    native += u'\\';
+    native += part;
+    const DWORD attrs = GetFileAttributesW(native.toStdWString().c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+      return false;
+    }
   }
-  const auto  name = QFile::encodeName(parts.last());
-  struct stat entry{};
-  if (::fstatat(dir, name.constData(), &entry, AT_SYMLINK_NOFOLLOW)
-      || !S_ISREG(entry.st_mode)) {
+  const HANDLE h = CreateFileW(native.toStdWString().c_str(),
+                               file ? GENERIC_READ : FILE_READ_ATTRIBUTES,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT,
+                               nullptr);
+  if (h == INVALID_HANDLE_VALUE) { return false; }
+  auto close = qScopeGuard([h] { CloseHandle(h); });
+  BY_HANDLE_FILE_INFORMATION info{};
+  wchar_t resolved[4104];
+  if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info)
+      || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+    return false;
+  }
+  const DWORD n = GetFinalPathNameByHandleW(h, resolved, 4104, FILE_NAME_NORMALIZED);
+  if (!n || n >= 4104 || deadline.hasExpired()
+      || native.compare(QString::fromWCharArray(resolved, n), Qt::CaseInsensitive)) {
     return false;
   }
   if (!file) { return true; }
-  const int fd = ::openat(dir,
-                          name.constData(),
-                          O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_RDONLY);
+  const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDONLY | _O_BINARY);
   if (fd < 0) { return false; }
-  struct stat opened{};
-  if (::fstat(fd, &opened) == 0 && S_ISREG(opened.st_mode)
-      && entry.st_dev == opened.st_dev && entry.st_ino == opened.st_ino
-      && file->open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+  close.dismiss(); // CRT owns the verified handle from here on.
+  if (file->open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
     return true;
   }
-  ::close(fd);
+  _close(fd);
   return false;
 }
 
@@ -617,51 +626,6 @@ PinPayload parse(const QMimeData* data, bool rich, QString* error) {
       i18n::tr("Please copy an image, local file, text, or color first"));
 }
 
-// Read in chunks under a total timeout to prevent waitForFinished from
-// buffering unbounded data.
-QByteArray paste(const QString&     program,
-                 const QStringList& args,
-                 int                limit,
-                 QDeadlineTimer     deadline,
-                 QString*           error,
-                 bool&              transportFailed) {
-  if (deadline.hasExpired()) {
-    *error = i18n::tr("Timed out reading clipboard");
-    return {};
-  }
-  QProcess process;
-  process.setStandardErrorFile(QProcess::nullDevice());
-  process.start(program, args, QIODevice::ReadOnly);
-  if (!process.waitForStarted(int(deadline.remainingTime()))) {
-    transportFailed = !deadline.hasExpired();
-    *error          = i18n::tr("Failed to start wl-paste");
-    return {};
-  }
-  QByteArray result;
-  do {
-    if (process.state() != QProcess::NotRunning) {
-      process.waitForReadyRead(int(deadline.remainingTime()));
-    }
-    if (deadline.hasExpired()
-        || result.size() + process.bytesAvailable() > limit) {
-      process.kill();
-      process.waitForFinished(250);
-      *error = deadline.hasExpired() ? i18n::tr("Timed out reading clipboard")
-                                     : i18n::tr(
-                                           "Clipboard content is too large; "
-                                           "shrink the image or copy in parts");
-      return {};
-    }
-    result += process.readAllStandardOutput();
-  } while (process.state() != QProcess::NotRunning);
-  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
-    transportFailed = true;
-    *error = i18n::tr("Failed to read clipboard. Please copy again and retry.");
-    return {};
-  }
-  return result;
-}
-
 }  // namespace
 
 PinPayload pinPayload(const QMimeData* data, QString* error) {
@@ -677,7 +641,7 @@ PinPayload localPinPayload(const QString& path, QString* error) {
   const auto absolute = QDir::isAbsolutePath(path)
                             ? path
                             : QDir::current().absoluteFilePath(path);
-  return localFiles({QUrl::fromLocalFile(absolute)},
+  return localFiles({QUrl::fromLocalFile(QDir::fromNativeSeparators(absolute))},
                     true,
                     QDeadlineTimer(2500),
                     error);
@@ -687,91 +651,8 @@ QImage pinContent(const QMimeData* data, QString* error) {
   return parse(data, false, error).preview;
 }
 
-// Overridable binary path; tests substitute a temporary script to mock Wayland
-// clipboard sources.
-namespace pin_detail {
-static PinPayload wayland(const QString& program,
-                          bool           rich,
-                          QString*       error,
-                          bool&          transportFailed) {
-  error->clear();
-  transportFailed = false;
-  const QDeadlineTimer deadline(2500);
-  const QByteArray     list = paste(program,
-                                    {QStringLiteral("--list-types")},
-                                    maxMetadata,
-                                    deadline,
-                                    error,
-                                    transportFailed);
-  if (!error->isEmpty()) { return {}; }
-  const auto offered = QString::fromUtf8(list).split(u'\n', Qt::SkipEmptyParts);
-  QStringList preferred = rich ? imageTypes : legacyImageTypes;
-  preferred << uriList;
-  if (rich) { preferred << utf8Html << htmlText; }
-  preferred << utf8Text << plainText << QStringLiteral("UTF8_STRING");
-  for (const QString& type : std::as_const(preferred)) {
-    const auto actual = offeredType(offered, type);
-    if (actual.isEmpty()) { continue; }
-    const bool image = imageTypes.contains(type);
-    // wl-paste does not promise a stable owner across invocations. Fetch
-    // exactly one representation and derive any plain text from that reply.
-    const auto bytes = paste(
-        program,
-        {QStringLiteral("--no-newline"), QStringLiteral("--type"), actual},
-        image ? maxBytes : maxMetadata,
-        deadline,
-        error,
-        transportFailed);
-    if (!error->isEmpty()) { return {}; }
-    if (image) { return decode(bytes, error); }
-    if (type == uriList) { return uriPayload(bytes, rich, deadline, error); }
-    if (!bytes.isValidUtf8() || bytes.contains('\0')) {
-      return fail(error, i18n::tr("Invalid clipboard text encoding"));
-    }
-    if (type == htmlText || type == utf8Html) {
-      return richText({}, QString::fromUtf8(bytes), error);
-    }
-    return textCard(QString::fromUtf8(bytes), error);
-  }
-  return fail(error, i18n::tr("No pinnable image, file, or text in clipboard"));
-}
-
-QImage readWayland(const QString& program, QString* error) {
-  QString message;
-  bool    failed;
-  return wayland(program, false, error ? error : &message, failed).preview;
-}
-
-PinPayload readWaylandPayload(const QString& program, QString* error) {
-  QString message;
-  bool    failed;
-  return wayland(program, true, error ? error : &message, failed);
-}
-}  // namespace pin_detail
-
 static PinPayload readClipboard(bool rich, QString* error) {
   QClipboard* clipboard = QGuiApplication::clipboard();
-  // Blocking on wl-paste when this process owns the clipboard would deadlock
-  // Qt's own selection offer.
-  if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"))
-      && clipboard && !clipboard->ownsClipboard()) {
-    const QString program
-        = QStandardPaths::findExecutable(QStringLiteral("wl-paste"));
-    if (!program.isEmpty()) {
-      QString message;
-      bool    failed;
-      auto    result = pin_detail::wayland(program, rich, &message, failed);
-      if (!failed || !QGuiApplication::focusWindow()) {
-        if (error) { *error = message; }
-        return result;
-      }
-      // Foreground only. Discard the failed transfer in its entirety.
-    } else if (!QGuiApplication::focusWindow()) {
-      return fail(error,
-                  i18n::tr("Background pinning requires wl-paste; please "
-                           "install wl-clipboard"));
-    }
-  }
   return parse(clipboard ? clipboard->mimeData() : nullptr, rich, error);
 }
 

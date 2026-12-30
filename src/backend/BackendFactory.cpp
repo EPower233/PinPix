@@ -1,5 +1,29 @@
 #include "backend/BackendFactory.h"
 
+#ifdef Q_OS_WIN
+#include "backend/WindowsBackend.h"
+
+namespace pinpix {
+
+BackendChoice BackendFactory::resolve(BackendKind,
+                                      const QString&,
+                                      const QString&,
+                                      const QString&,
+                                      const QString&,
+                                      const QString&,
+                                      const QString&,
+                                      bool) {
+  return {BackendKind::Windows, QStringLiteral("Windows desktop (Win32)")};
+}
+
+CaptureBackend* BackendFactory::create(const BackendChoice&, QString* error) {
+  if (error) { error->clear(); }
+  return new WindowsBackend;
+}
+
+}  // namespace pinpix
+
+#else
 #include "backend/wayland/PortalWaylandBackend.h"
 #include "backend/wayland/WaylandBackend.h"
 #include "backend/wayland/WlrootsBackend.h"
@@ -126,3 +150,4 @@ CaptureBackend* BackendFactory::create(const BackendChoice& choice,
 }
 
 }  // namespace pinpix
+#endif  // Q_OS_WIN

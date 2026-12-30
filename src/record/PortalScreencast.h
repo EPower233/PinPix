@@ -19,8 +19,10 @@
 // confirmed.
 #pragma once
 
+#ifndef _WIN32
 #include <QDBusArgument>
 #include <QDBusObjectPath>
+#endif
 #include <QObject>
 #include <QString>
 #include <QVariantMap>
@@ -95,6 +97,7 @@ public slots:
   void onPortalResponse(uint response, const QVariantMap& results);
 
 private:
+#ifndef _WIN32
   void callWithResponse(
       const QString&                                       interface,
       const QString&                                       method,
@@ -105,6 +108,7 @@ private:
   static QString requestPathFor(const QString& token);
   static QString newToken(const QString& prefix);
 
+#endif
   QString                                       m_sessionPath;
   std::function<void(uint, const QVariantMap&)> m_responseHandler;
   QString                                       m_sender;
@@ -116,6 +120,7 @@ private:
 
 Q_DECLARE_METATYPE(pinpix::PortalScreencast::StreamInfo);
 
+#ifndef _WIN32
 namespace pinpix {
 
 // Qt D-Bus metatype for a(ua{sv}): only registered operators + qdbus_cast
@@ -133,3 +138,4 @@ const QDBusArgument& operator>>(const QDBusArgument&                   argument,
                                 QVector<PortalScreencast::StreamInfo>& streams);
 
 }  // namespace pinpix
+#endif

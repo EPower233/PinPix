@@ -8,6 +8,7 @@ set(PINPIX_TESTS
     TestPinSuiteV2
     TestAutomationAndScripts
     TestScrollAndStitch
+    TestScrollTiming
     TestOcrStructuredTranslate
     TestRecordingV2
     TestLayerModel
@@ -80,6 +81,7 @@ set_tests_properties(
     TestPinSuiteV2
     TestAutomationAndScripts
     TestScrollAndStitch
+    TestScrollTiming
     TestOcrStructuredTranslate
     TestRecordingV2
     TestLayerModel

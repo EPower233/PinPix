@@ -5,28 +5,103 @@
 #include "util/Log.h"
 
 #include <QApplication>
+#include <QCloseEvent>
 #include <QCursor>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QKeyEvent>
-#include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
 #include <QScreen>
 #include <QTimer>
-#include <QVBoxLayout>
+#include <QToolButton>
+
+#ifdef Q_OS_WIN
+#include <QtCore/qt_windows.h>
+#include <QOperatingSystemVersion>
+#endif
 
 #include "platform/FloatingSurface.h"
 
 namespace pinpix {
 
 namespace {
-constexpr int kHeight    = 40;
-constexpr int kMinWidth  = 300;
-constexpr int kPadding   = 10;
-constexpr int kStopWidth = 60;
-constexpr int kGap       = 6;
+constexpr int kHeight          = 40;
+constexpr int kMinWidth        = 300;
+constexpr int kPadding         = 10;
+constexpr int kStopWidth       = 60;
+constexpr int kResetWidth      = 72;
+constexpr int kPreviewWidth    = 76;
+constexpr int kGap             = 6;
+constexpr int kCompactHeight   = 30;
+constexpr int kCompactMinWidth = 2 * kPadding + 18 + kStopWidth;
+constexpr int kBorderWidth     = 3;
+constexpr int kBorderGap       = 1;
+
+bool isWayland() {
+  return QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+}
+
+#ifdef Q_OS_WIN
+bool excludeFromCapture(QWidget* widget) {
+  // Before Windows 10 2004 this value can produce a black rectangle instead
+  // of revealing the page underneath. Check the actual mapped HWND, after
+  // Qt has chosen its final screen, flags and per-monitor scale.
+  const auto os = QOperatingSystemVersion::current();
+  if (os.majorVersion() < 10
+      || (os.majorVersion() == 10 && os.microVersion() < 19041)) {
+    return false;
+  }
+  constexpr DWORD exclude  = 0x00000011;  // WDA_EXCLUDEFROMCAPTURE
+  const HWND      hwnd     = reinterpret_cast<HWND>(widget->winId());
+  DWORD           affinity = 0;
+  if (SetWindowDisplayAffinity(hwnd, exclude)
+      && GetWindowDisplayAffinity(hwnd, &affinity) && affinity == exclude) {
+    return true;
+  }
+  SetWindowDisplayAffinity(hwnd, WDA_NONE);
+  return false;
+}
+#endif
+
+class ScrollBorder final : public QWidget {
+public:
+  ScrollBorder()
+      : QWidget(nullptr,
+                Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
+                    | Qt::NoDropShadowWindowHint | Qt::WindowTransparentForInput
+                    | Qt::WindowDoesNotAcceptFocus) {
+    setWindowTitle(QStringLiteral("pinpix-scroll-border"));
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setAttribute(Qt::WA_TranslucentBackground);
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+      setWindowFlag(Qt::X11BypassWindowManagerHint);
+    }
+  }
+
+protected:
+  void paintEvent(QPaintEvent*) override {
+    QPainter painter(this);
+    painter.fillRect(rect(), QColor(0, 214, 174));
+    // A dark keyline keeps the edge legible on bright and low-contrast pages.
+    const bool horizontal = width() > height();
+    painter.fillRect(
+        QRect(0, 0, horizontal ? width() : 1, horizontal ? 1 : height()),
+        QColor(0, 68, 68));
+  }
+};
+
+QString scrollRecoveryHint(bool previewVisible) {
+  return previewVisible
+             ? i18n::tr("Scroll back to the view shown in the preview")
+             : i18n::tr("Scroll back to the last match, then scroll slowly");
+}
+
+QString resetHint() {
+  return i18n::tr("Discard progress and restart here? Press R again");
+}
 
 QString formatElapsed(qint64 ms) {
   const qint64 totalSeconds = ms / 1000;
@@ -49,11 +124,131 @@ RecordingIndicator::RecordingIndicator(QWidget* parent) : QWidget(parent) {
     m_dotOn = !m_dotOn;
     invalidateCache();
   });
+  for (auto* timer : {&m_resetConfirmation, &m_matchRestored}) {
+    timer->setSingleShot(true);
+    connect(timer,
+            &QTimer::timeout,
+            this,
+            &RecordingIndicator::invalidateCache);
+  }
   hide();
 }
 
 RecordingIndicator::~RecordingIndicator() {
+  clearScrollSurfaces();
   if (m_previewPopup) { delete m_previewPopup; }
+}
+
+QVector<QRect> RecordingIndicator::computeScrollBorderRects(const QRect& region,
+                                                            const QRect& screen,
+                                                            bool allowInside) {
+  QVector<QRect> result;
+  if (region.isEmpty() || !region.intersects(screen)) { return result; }
+  // Use the original edges, not the intersection's edges: a selection
+  // spanning two monitors must not acquire a seam at the monitor boundary.
+  constexpr int offset = kBorderWidth + kBorderGap;
+  auto          add    = [&](QRect outer, QRect inner, bool horizontal) {
+    QRect piece = outer.intersected(screen);
+    // Keep even a thin outer sliver when capture exclusion isn't available.
+    if (allowInside
+        && (horizontal ? piece.height() : piece.width()) < kBorderWidth) {
+      piece = inner.intersected(screen);
+    }
+    if (!piece.isEmpty()) { result.append(piece); }
+  };
+  const int left = region.left(), top = region.top();
+  const int right = region.right() + 1, bottom = region.bottom() + 1;
+  add({left - offset, top - offset, region.width() + 2 * offset, kBorderWidth},
+      {left, top, region.width(), kBorderWidth},
+      true);
+  add({left - offset,
+       bottom + kBorderGap,
+       region.width() + 2 * offset,
+       kBorderWidth},
+      {left, bottom - kBorderWidth, region.width(), kBorderWidth},
+      true);
+  add({left - offset,
+       top - kBorderGap,
+       kBorderWidth,
+       region.height() + 2 * kBorderGap},
+      {left, top, kBorderWidth, region.height()},
+      false);
+  add({right + kBorderGap,
+       top - kBorderGap,
+       kBorderWidth,
+       region.height() + 2 * kBorderGap},
+      {right - kBorderWidth, top, kBorderWidth, region.height()},
+      false);
+  return result;
+}
+
+void RecordingIndicator::showScrollBorder() {
+  if (isWayland() && !FloatingSurface::isLayerShellAvailable()) { return; }
+  const QRect region = m_region.toAlignedRect();
+#ifdef Q_OS_WIN
+  constexpr bool allowInside = true;
+#else
+  constexpr bool allowInside = false;
+#endif
+  for (QScreen* output : QGuiApplication::screens()) {
+    const QRect screen = output->geometry();
+    const auto  pieces = computeScrollBorderRects(region, screen, allowInside);
+    for (const QRect& piece : pieces) {
+      auto* edge = new ScrollBorder;
+      edge->setScreen(output);
+      edge->setFixedSize(piece.size());
+      const bool anchored
+          = FloatingSurface::apply(edge,
+                                   {FloatingSurface::Role::AnchoredPanel,
+                                    FloatingSurface::Keyboard::None,
+                                    QStringLiteral("on-screen-display"),
+                                    true});
+      if (isWayland() && !anchored) {
+        delete edge;
+        continue;
+      }
+      const QPoint local = piece.topLeft() - screen.topLeft();
+      FloatingSurface::setMargins(edge,
+                                  QMargins(local.x(), local.y(), 0, 0),
+                                  anchored);
+      edge->move(piece.topLeft());
+      edge->show();
+#ifdef Q_OS_WIN
+      if ((piece.intersects(region) || edge->frameGeometry().intersects(region))
+          && !excludeFromCapture(edge)) {
+        delete edge;
+        continue;
+      }
+#else
+      if (!anchored && edge->frameGeometry().intersects(region)) {
+        delete edge;
+        continue;
+      }
+      FloatingSurface::setInputRegion(edge,
+                                      QRegion(QRect(-2, -2, 1, 1)),
+                                      QRegion(edge->rect()));
+#endif
+      m_scrollBorder.append(edge);
+    }
+  }
+}
+
+void RecordingIndicator::clearScrollSurfaces() {
+  m_dragOffset.reset();
+  setMouseTracking(false);
+  unsetCursor();
+  m_resetConfirmation.stop();
+  m_matchRestored.stop();
+  m_previewHidden = false;
+  if (m_previewPopup) { m_previewPopup->hide(); }
+  qDeleteAll(m_scrollBorder);
+  m_scrollBorder.clear();
+#ifdef Q_OS_WIN
+  if (m_indicatorExcluded) {
+    SetWindowDisplayAffinity(reinterpret_cast<HWND>(winId()), WDA_NONE);
+    m_indicatorExcluded = false;
+  }
+#endif
 }
 
 std::optional<QPoint> RecordingIndicator::computeIndicatorPosition(
@@ -163,6 +358,7 @@ std::optional<QPoint> RecordingIndicator::computePreviewPosition(
 void RecordingIndicator::showFor(const QRectF&  region,
                                  int            fps,
                                  const QString& outputPath) {
+  clearScrollSurfaces();
   // GifRecorder FPS is at least 1; showForScroll uses 0 as a sentinel for
   // scroll capture.
   m_scrollMode       = fps == 0;
@@ -173,24 +369,43 @@ void RecordingIndicator::showFor(const QRectF&  region,
                                             FloatingSurface::Keyboard::OnDemand,
                                             m_layerShellApplied);
   if (!m_scrollMode) { m_scrollHint.clear(); }
-  m_scrollHeight = 0;
-  m_scrollFrames = 0;
-  m_dotOn        = true;
-  m_region       = region;
-  m_fps          = fps;
-  m_outputPath   = outputPath;
-  m_captured     = 0;
-  m_dropped      = 0;
-  m_elapsedMs    = 0;
+  resetScrollProgress();
+  m_dotOn      = true;
+  m_region     = region;
+  m_fps        = fps;
+  m_outputPath = outputPath;
+  m_captured   = 0;
+  m_dropped    = 0;
+  m_elapsedMs  = 0;
   m_lastStatPaint.invalidate();
 
   adjustWidthForText();
-  if (reposition(region)) {
+  if (m_scrollMode) {
+    setMouseTracking(true);
+    showScrollBorder();
+  }
+  bool placed = reposition(region);
+  if (placed) {
     invalidateCache();
     show();
+    // ScrollCapturer takes its first frame immediately after this slot
+    // returns. Never leave an overlapping, unprotected HWND mapped.
+#ifdef Q_OS_WIN
+    if (m_scrollMode
+        && (QRect(m_indicatorPos, size()).intersects(region.toAlignedRect())
+            || frameGeometry().intersects(region.toAlignedRect()))) {
+      placed = m_indicatorExcluded = excludeFromCapture(this);
+    }
+#endif
+  }
+  if (placed) {
     raise();
     activateWindow();
-    m_blink->start();
+    if (m_scrollMode) {
+      m_blink->stop();
+    } else {
+      m_blink->start();
+    }
   } else {
     // For full-screen single-monitor capture with no safe margin outside the
     // region, hide the floating bar so REC/Pause/Stop buttons are not recorded
@@ -210,6 +425,7 @@ void RecordingIndicator::showFor(const QRectF&  region,
                       << region.height() << " fps=" << fps
                       << " output=" << outputPath << "\n";
   QTextStream(stdout).flush();
+  if (m_scrollMode && !isVisible()) { emit scrollControlsUnavailable(); }
 }
 
 void RecordingIndicator::showForScroll(const QRectF&  region,
@@ -220,91 +436,150 @@ void RecordingIndicator::showForScroll(const QRectF&  region,
   showFor(region, 0, QString());
 }
 
+void RecordingIndicator::resetScrollProgress() {
+  m_resetConfirmation.stop();
+  m_matchRestored.stop();
+  m_scrollHeight     = 0;
+  m_scrollMatchState = 0;
+  m_previewImage     = {};
+  if (m_previewPopup) {
+    m_previewPopup->hide();
+    m_previewPopup->setIcon(QIcon());
+  }
+}
+
 void RecordingIndicator::updateScrollStats(int heightPx, int frames) {
+  if (!m_scrollMode) { return; }
+  // A reset in place sends progress(0, 0) without another started signal.
+  if (heightPx == 0 && frames == 0) {
+    resetScrollProgress();
+  } else if (heightPx == m_scrollHeight) {
+    return;
+  }
   m_scrollHeight = heightPx;
-  m_scrollFrames = frames;
-  adjustWidthForText();
+  // Keep the safe dock size throughout capture, even when a counter grows.
   invalidateCache();
 }
 
 void RecordingIndicator::setScrollStatusText(const QString& hint) {
+  if (!m_scrollMode) { return; }
   m_scrollHint = hint;
-  setToolTip(hint);
-  const int oldW = width();
-  adjustWidthForText();
-  if (width() != oldW && isVisible()) { reposition(m_region); }
   invalidateCache();
 }
 
 void RecordingIndicator::updateScrollPreview(const QImage& thumbnail,
                                              int           matchState) {
-  m_scrollMatchState = matchState;
-  m_previewImage     = thumbnail;
+  if (!m_scrollMode || !isVisible()) { return; }
+  if (m_scrollMatchState != matchState) {
+    if (matchState == 2) {
+      m_matchRestored.stop();
+    } else if (m_scrollMatchState == 2) {
+      // A single recovered frame is quickly followed by idle samples.
+      m_matchRestored.start(3000);
+    }
+    m_scrollMatchState = matchState;
+    invalidateCache();
+  }
+  // The capturer reuses thumbnails between renders. A new match state
+  // still updates the bar above without uploading the same pixels again.
+  if (thumbnail.cacheKey() == m_previewImage.cacheKey()) { return; }
+  m_previewImage = thumbnail;
+  placeScrollPreview();
+}
+
+void RecordingIndicator::toggleScrollPreview() {
+  m_previewHidden = !m_previewHidden;
+  placeScrollPreview();
+}
+
+void RecordingIndicator::placeScrollPreview() {
   invalidateCache();
-  if (!m_scrollMode || !isVisible() || thumbnail.isNull()) { return; }
+  if (!m_scrollMode || !isVisible() || m_previewHidden || m_dragOffset
+      || m_previewImage.isNull()) {
+    if (m_previewPopup) { m_previewPopup->hide(); }
+    return;
+  }
   if (!m_previewPopup) {
-    auto* popup = new QWidget(nullptr,
-                              Qt::FramelessWindowHint | Qt::Window
-                                  | Qt::WindowStaysOnTopHint | Qt::Tool
-                                  | Qt::WindowTransparentForInput);
+    // A real input surface consumes the entire click, including the release.
+    // Never mask it like the passive, click-through selection border.
+    auto* popup = new QToolButton;
+    popup->setWindowFlags(
+        Qt::FramelessWindowHint | Qt::Tool | Qt::WindowStaysOnTopHint
+        | Qt::NoDropShadowWindowHint | Qt::WindowDoesNotAcceptFocus);
+    if (QGuiApplication::platformName() == QLatin1String("xcb")) {
+      popup->setWindowFlag(Qt::X11BypassWindowManagerHint);
+    }
     popup->setWindowTitle(QStringLiteral("pinpix-scroll-preview"));
     popup->setAttribute(Qt::WA_ShowWithoutActivating, true);
-    popup->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-    auto* lay = new QVBoxLayout(popup);
-    lay->setContentsMargins(6, 6, 6, 6);
-    auto* lbl = new QLabel(popup);
-    lbl->setObjectName(QStringLiteral("scrollPreviewLabel"));
-    lbl->setAlignment(Qt::AlignCenter);
-    lay->addWidget(lbl);
+    popup->setFocusPolicy(Qt::NoFocus);
+    popup->setCursor(Qt::PointingHandCursor);
+    popup->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    popup->setText(i18n::tr("Click to hide"));
+    connect(popup,
+            &QToolButton::clicked,
+            this,
+            &RecordingIndicator::toggleScrollPreview);
     m_previewPopup = popup;
+  }
+  m_previewPopup->setIconSize(m_previewImage.size());
+  m_previewPopup->setIcon(QIcon(QPixmap::fromImage(m_previewImage)));
+  const QSize popupSize = m_previewPopup->sizeHint();
+
+  QScreen* targetScreen
+      = QGuiApplication::screenAt(m_region.center().toPoint());
+  if (!targetScreen) {
+    targetScreen = screen() ? screen() : QGuiApplication::primaryScreen();
+  }
+  const QRect available = targetScreen ? targetScreen->availableGeometry()
+                                       : QRect(0, 0, 1920, 1080);
+  const QRect output    = targetScreen ? targetScreen->geometry() : available;
+  const QRect indicatorRect(m_indicatorPos, size());
+  const auto  pos = computePreviewPosition(m_region.toAlignedRect(),
+                                           indicatorRect,
+                                           popupSize,
+                                           available,
+                                           8);
+  if (!pos) {
+    m_previewPopup->hide();
+    return;
+  }
+  // Resizing a visible preview in its old position can cross into the
+  // selection, especially when the thumbnail grows on the left or above.
+  if (m_previewPopup->size() != popupSize) {
+    if (m_previewPopup->pos() != *pos) { m_previewPopup->hide(); }
+    m_previewPopup->resize(popupSize);
+  }
+  FloatingSurface::prepareScreen(m_previewPopup,
+                                 targetScreen,
+                                 m_previewLayerShellApplied);
+  // Changing outputs can recreate the native window and drop its layer
+  // role. Bind only after choosing the output, just like the indicator.
+  if (!m_previewPopup->windowHandle()
+      || (isWayland() && !m_previewLayerShellApplied)) {
     m_previewLayerShellApplied
-        = FloatingSurface::apply(popup,
+        = FloatingSurface::apply(m_previewPopup,
                                  {FloatingSurface::Role::AnchoredPanel,
                                   FloatingSurface::Keyboard::None,
                                   QStringLiteral("on-screen-display"),
                                   true});
   }
-  if (auto* lbl = m_previewPopup->findChild<QLabel*>(
-          QStringLiteral("scrollPreviewLabel"))) {
-    lbl->setPixmap(QPixmap::fromImage(thumbnail));
-    m_previewPopup->adjustSize();
-
-    QScreen* targetScreen
-        = QGuiApplication::screenAt(m_region.center().toPoint());
-    if (!targetScreen) {
-      targetScreen = screen() ? screen() : QGuiApplication::primaryScreen();
-    }
-    const QRect available = targetScreen ? targetScreen->availableGeometry()
-                                         : QRect(0, 0, 1920, 1080);
-    const QRect output    = targetScreen ? targetScreen->geometry() : available;
-    const QRect indicatorRect(m_indicatorPos, size());
-    const auto  pos = computePreviewPosition(m_region.toAlignedRect(),
-                                             indicatorRect,
-                                             m_previewPopup->size(),
-                                             available,
-                                             8);
-    if (!pos) {
-      m_previewPopup->hide();
-      return;
-    }
-    FloatingSurface::prepareScreen(m_previewPopup,
-                                   targetScreen,
-                                   m_previewLayerShellApplied);
-    if (m_previewLayerShellApplied) {
-      FloatingSurface::setMargins(
-          m_previewPopup,
-          QMargins(pos->x() - output.x(), pos->y() - output.y(), 0, 0),
-          m_previewLayerShellApplied);
-    }
-    m_previewPopup->move(*pos);
-    if (!m_previewPopup->isVisible()) { m_previewPopup->show(); }
-    // Note: on Qt Wayland, setMask(QRegion()) clears the mask (intercepting
-    // input across the whole window); an off-canvas 1x1 mask combined with
-    // Qt::WindowTransparentForInput is required for true mouse/wheel
-    // passthrough.
-    FloatingSurface::setInputRegion(m_previewPopup,
-                                    QRegion(QRect(-2, -2, 1, 1)),
-                                    QRegion(m_previewPopup->rect()));
+  if (isWayland() && !m_previewLayerShellApplied) {
+    m_previewPopup->hide();
+    return;
+  }
+  if (m_previewLayerShellApplied) {
+    FloatingSurface::setMargins(
+        m_previewPopup,
+        QMargins(pos->x() - output.x(), pos->y() - output.y(), 0, 0),
+        m_previewLayerShellApplied);
+  }
+  m_previewPopup->move(*pos);
+  if (!m_previewPopup->isVisible()) { m_previewPopup->show(); }
+  // A window manager can adjust the requested screen coordinates.
+  if (!m_previewLayerShellApplied
+      && (m_previewPopup->frameGeometry().intersects(m_region.toAlignedRect())
+          || m_previewPopup->frameGeometry().intersects(indicatorRect))) {
+    m_previewPopup->hide();
   }
 }
 
@@ -315,6 +590,7 @@ void RecordingIndicator::setPaused(bool paused) {
 
 void RecordingIndicator::showCountdown(const QRectF& region,
                                        int           secondsRemaining) {
+  clearScrollSurfaces();
   m_scrollMode       = false;
   m_paused           = false;
   m_captureCountdown = false;
@@ -334,6 +610,7 @@ void RecordingIndicator::showCountdown(const QRectF& region,
 }
 
 void RecordingIndicator::showCaptureCountdown(int secondsRemaining) {
+  clearScrollSurfaces();
   m_scrollMode          = false;
   m_paused              = false;
   m_captureCountdown    = true;
@@ -346,6 +623,7 @@ void RecordingIndicator::showCaptureCountdown(int secondsRemaining) {
   adjustWidthForText();
   FloatingSurface::prepareScreen(this, targetScreen, m_layerShellApplied);
   const QPoint topCenter(avail.center().x() - width() / 2, avail.top() + 20);
+  ensureLayerShell();
   applyPosition(topCenter);
   FloatingSurface::setKeyboardInteractivity(
       this,
@@ -387,8 +665,11 @@ void RecordingIndicator::hideIndicator() {
   FloatingSurface::setKeyboardInteractivity(this,
                                             FloatingSurface::Keyboard::OnDemand,
                                             m_layerShellApplied);
-  if (m_previewPopup) { m_previewPopup->hide(); }
+  m_scrollMode = false;
+  m_scrollHint.clear();
+  resetScrollProgress();
   hide();
+  clearScrollSurfaces();
 }
 
 void RecordingIndicator::invalidateCache() {
@@ -411,7 +692,6 @@ void RecordingIndicator::ensureLayerShell() {
 
 void RecordingIndicator::applyPosition(const QPoint& globalTopLeft) {
   m_indicatorPos = globalTopLeft;
-  ensureLayerShell();
   if (m_layerShellApplied) {
     const QRect output
         = screen() ? screen()->geometry() : QRect(0, 0, 1920, 1080);
@@ -433,10 +713,52 @@ bool RecordingIndicator::reposition(const QRectF& region) {
   }
   if (screenRects.isEmpty()) { screenRects.append(QRect(0, 0, 1920, 1080)); }
 
-  const auto pos = computeIndicatorPosition(region.toAlignedRect(),
-                                            size(),
-                                            screenRects,
-                                            kGap);
+  const QRect selection = region.toAlignedRect();
+  auto pos = computeIndicatorPosition(selection, size(), screenRects, kGap);
+  if (!pos && m_scrollMode) {
+    // A shallow strip above the taskbar or a narrow side margin may still
+    // fit Done. Try progressively narrower bars before falling back to tray.
+    for (int w = width();; w = qMax(kCompactMinWidth, w - 24)) {
+      const QSize compact(w, kCompactHeight);
+      pos = computeIndicatorPosition(selection, compact, screenRects, 2);
+      if (pos) {
+        resize(compact);
+        break;
+      }
+      if (w == kCompactMinWidth) { break; }
+    }
+  }
+#ifdef Q_OS_WIN
+  if (!pos && m_scrollMode) {
+    // A maximized window fills availableGeometry(), but often leaves a
+    // taskbar strip outside the capture. Prefer this to covering the page.
+    QVector<QRect> outputs;
+    for (const QScreen* s : screens) {
+      if (s) { outputs.append(s->geometry()); }
+    }
+    pos = computeIndicatorPosition(selection, size(), outputs, kGap);
+    if (!pos) {
+      const QSize compact(width(), kCompactHeight);
+      pos = computeIndicatorPosition(selection, compact, outputs, 2);
+      if (pos) { resize(compact); }
+    }
+    if (!pos) {
+      QScreen* output = QGuiApplication::screenAt(selection.center());
+      if (!output) { output = QGuiApplication::primaryScreen(); }
+      if (!output) { return false; }
+      const QRect avail = output->availableGeometry();
+      if (avail.width() < width() + 2 * kGap) {
+        resize(qMax(kCompactMinWidth, avail.width() - 2 * kGap),
+               kCompactHeight);
+      }
+      if (avail.width() < width() || avail.height() < height()) {
+        return false;
+      }
+      pos = QPoint(avail.left() + (avail.width() - width()) / 2,
+                   avail.top() + qMin(kGap, avail.height() - height()));
+    }
+  }
+#endif
   if (!pos) { return false; }
 
   QScreen* targetScreen = QGuiApplication::screenAt(*pos);
@@ -445,10 +767,13 @@ bool RecordingIndicator::reposition(const QRectF& region) {
   }
   if (!targetScreen) { targetScreen = QGuiApplication::primaryScreen(); }
   FloatingSurface::prepareScreen(this, targetScreen, m_layerShellApplied);
+  ensureLayerShell();
   applyPosition(*pos);
+  // Plain Wayland top-levels cannot choose a global position. A compositor
+  // could otherwise center the bar (and its preview) over the captured page.
+  if (m_scrollMode && isWayland() && !m_layerShellApplied) { return false; }
 
-  // Invariant: indicator must lie strictly **outside** the capture region (zero
-  // overlap) so no backend records it
+  // Windows validates any overlapping native window in showFor().
   QTextStream(stdout) << "RECORDING_INDICATOR_GEOMETRY x=" << pos->x()
                       << " y=" << pos->y() << " w=" << width()
                       << " h=" << height() << " regionTop=" << int(region.top())
@@ -467,11 +792,19 @@ QString RecordingIndicator::statusText() const {
         .arg(m_countdownSeconds);
   }
   if (m_scrollMode) {
-    return i18n::tr("Tall %1px · %2 frames%3")
-        .arg(m_scrollHeight)
-        .arg(m_scrollFrames)
-        .arg(m_scrollHint.isEmpty() ? QString()
-                                    : QStringLiteral(" %1").arg(m_scrollHint));
+    if (m_resetConfirmation.isActive()) { return resetHint(); }
+    if (m_scrollMatchState == 2) {
+      return scrollRecoveryHint(m_previewPopup && m_previewPopup->isVisible());
+    }
+    if (m_matchRestored.isActive()) {
+      return i18n::tr("Match restored · %1 px").arg(m_scrollHeight);
+    }
+    // One stationary viewport may be sampled hundreds of times. Keep the
+    // stitched extent visible instead of switching to an idle frame count.
+    const QString progress = i18n::tr("Stitched %1 px").arg(m_scrollHeight);
+    return m_scrollHint.isEmpty()
+               ? progress
+               : progress + QStringLiteral(" · ") + m_scrollHint;
   }
   return i18n::tr("%1 %2 · %3 frames%4")
       .arg(m_paused ? i18n::tr("Pause") : QStringLiteral("REC"))
@@ -487,10 +820,21 @@ void RecordingIndicator::adjustWidthForText() {
       = s ? qMin(640,
                  qMax(kMinWidth, s->availableGeometry().width() - 2 * kGap))
           : 640;
-  const int textW    = fontMetrics().horizontalAdvance(statusText());
-  const int buttonsW = (m_countdownSeconds == 0 ? (50 + 6) : 0) + kStopWidth;
-  const int needed   = kPadding + 18 + textW + 18 + buttonsW + kPadding;
-  const int targetW  = qBound(kMinWidth, needed, maxW);
+  int textW = fontMetrics().horizontalAdvance(statusText());
+  if (m_scrollMode) {
+    // Reserve once so the bar cannot grow into the selection.
+    textW += fontMetrics().horizontalAdvance(QStringLiteral("88888"));
+    for (const auto& hint :
+         {scrollRecoveryHint(true), scrollRecoveryHint(false), resetHint()}) {
+      textW = qMax(textW, fontMetrics().horizontalAdvance(hint));
+    }
+  }
+  const int secondaryW = m_scrollMode
+                             ? kResetWidth + kPreviewWidth + 2 * kGap
+                             : (m_countdownSeconds == 0 ? (50 + 6) : 0);
+  const int buttonsW   = secondaryW + kStopWidth;
+  const int needed     = kPadding + 18 + textW + 18 + buttonsW + kPadding;
+  const int targetW    = qBound(kMinWidth, needed, maxW);
   if (width() != targetW || height() != kHeight) { resize(targetW, kHeight); }
 }
 
@@ -502,7 +846,22 @@ QRect RecordingIndicator::stopButtonRect() const {
 }
 
 QRect RecordingIndicator::secondaryButtonRect() const {
-  return QRect(stopButtonRect().left() - 6 - 50, (height() - 24) / 2, 50, 24);
+  if (m_scrollMode && width() < kMinWidth) { return {}; }
+  const int w = m_scrollMode ? kResetWidth : 50;
+  return QRect(stopButtonRect().left() - kGap - w, (height() - 24) / 2, w, 24);
+}
+
+QRect RecordingIndicator::previewButtonRect() const {
+  if (!m_scrollMode || !m_previewHidden || m_resetConfirmation.isActive()) {
+    return {};
+  }
+  const QRect reset = secondaryButtonRect();
+  const int   right = reset.isEmpty() ? stopButtonRect().left() : reset.left();
+  if (right < kPreviewWidth + 2 * kPadding + 18) { return {}; }
+  return QRect(right - kGap - kPreviewWidth,
+               (height() - 24) / 2,
+               kPreviewWidth,
+               24);
 }
 
 void RecordingIndicator::rebuildCache() {
@@ -512,6 +871,7 @@ void RecordingIndicator::rebuildCache() {
   m_cache.fill(Qt::transparent);
 
   QPainter painter(&m_cache);
+  painter.setFont(font());
   painter.setRenderHint(QPainter::Antialiasing, true);
   const ui::CardColors colors          = ui::cardColors(palette());
   const QColor         text            = colors.cardText;
@@ -535,7 +895,7 @@ void RecordingIndicator::rebuildCache() {
   painter.setPen(Qt::NoPen);
   QColor dotColor = m_dotOn ? QColor(230, 60, 60) : QColor(230, 60, 60, 90);
   if (m_scrollMode) {
-    dotColor = m_scrollMatchState == 0
+    dotColor = m_scrollMatchState == 0 || m_matchRestored.isActive()
                    ? QColor(52, 199, 89)
                    : (m_scrollMatchState == 1 ? QColor(255, 184, 76)
                                               : QColor(255, 69, 58));
@@ -548,30 +908,38 @@ void RecordingIndicator::rebuildCache() {
   // Elapsed time + frame count (or stitched height in scroll mode; countdown in
   // timed mode)
   painter.setPen(text);
-  const QRect secRect   = secondaryButtonRect();
-  const int   textAreaW = qMax(
-      16,
-      (m_countdownSeconds == 0 ? secRect.left() : stopButtonRect().left())
-          - kPadding - 22);
-  const QString info = painter.fontMetrics().elidedText(statusText(),
-                                                        Qt::ElideRight,
-                                                        textAreaW);
+  const QRect   secRect       = secondaryButtonRect();
+  const QRect   previewRect   = previewButtonRect();
+  const bool    showSecondary = m_countdownSeconds == 0 && !secRect.isEmpty();
+  const int     buttonsLeft   = !previewRect.isEmpty() ? previewRect.left()
+                                : showSecondary ? secRect.left()
+                                                : stopButtonRect().left();
+  const int     textAreaW     = qMax(0, buttonsLeft - kPadding - 22);
+  const QString info          = painter.fontMetrics().elidedText(statusText(),
+                                                                 Qt::ElideRight,
+                                                                 textAreaW);
   painter.drawText(QRect(kPadding + 18, 0, textAreaW, height()),
                    Qt::AlignVCenter | Qt::AlignLeft,
                    info);
 
-  // Secondary button (scroll: Reset; recording: Pause/Resume)
-  if (m_countdownSeconds == 0) {
+  auto drawButton = [&](const QRect& button, const QString& label) {
     painter.setPen(QPen(colors.border, 1));
     painter.setBrush(colors.button);
-    painter.drawRoundedRect(QRectF(secRect).adjusted(0.5, 0.5, -0.5, -0.5),
+    painter.drawRoundedRect(QRectF(button).adjusted(0.5, 0.5, -0.5, -0.5),
                             ui::spec::buttonRadius,
                             ui::spec::buttonRadius);
     painter.setPen(colors.buttonText);
-    const QString secLabel
-        = m_scrollMode ? i18n::tr("Reset")
-                       : (m_paused ? i18n::tr("Continue") : i18n::tr("Pause"));
-    painter.drawText(secRect, Qt::AlignCenter, secLabel);
+    painter.drawText(button, Qt::AlignCenter, label);
+  };
+  if (!previewRect.isEmpty()) { drawButton(previewRect, i18n::tr("Preview")); }
+  if (showSecondary) {
+    if (m_scrollMode) {
+      drawButton(secRect,
+                 m_resetConfirmation.isActive() ? i18n::tr("Confirm")
+                                                : i18n::tr("Reset"));
+    } else {
+      drawButton(secRect, m_paused ? i18n::tr("Continue") : i18n::tr("Pause"));
+    }
   }
 
   // Stop button
@@ -613,6 +981,17 @@ void RecordingIndicator::rebuildCache() {
   m_cacheDirty = false;
 }
 
+void RecordingIndicator::closeEvent(QCloseEvent* event) {
+  if (!m_scrollMode) {
+    QWidget::closeEvent(event);
+    return;
+  }
+  // Alt+F4 follows Done. Only the capturer's stopped signal should hide
+  // the bar and its separate surfaces, since a partial save can be declined.
+  event->ignore();
+  emit stopRequested();
+}
+
 void RecordingIndicator::paintEvent(QPaintEvent*) {
   if (m_cacheDirty || m_cache.size() != size() * devicePixelRatioF()) {
     rebuildCache();
@@ -626,18 +1005,123 @@ void RecordingIndicator::resizeEvent(QResizeEvent* event) {
   invalidateCache();
 }
 
+void RecordingIndicator::confirmReset() {
+  // Keep confirmation inside the safe bar. A modal dialog could itself
+  // become part of the next capture. Tiny Done-only bars cannot show a prompt.
+  if (secondaryButtonRect().isEmpty()) { return; }
+  if (!m_resetConfirmation.isActive()) {
+    m_resetConfirmation.start(5000);
+    invalidateCache();
+    return;
+  }
+  m_resetConfirmation.stop();
+  invalidateCache();
+  emit resetRequested();
+}
+
+void RecordingIndicator::moveScrollBar(const QPoint& desired) {
+  if (!screen()) { return; }
+  // Stay on the original output so moving never recreates a native surface
+  // or loses its exclusion. Preserve a taskbar dock if we started there.
+  QRect bounds = screen()->availableGeometry();
+  if (!bounds.contains(QRect(m_indicatorPos, size()))) {
+    bounds = screen()->geometry();
+  }
+  if (bounds.width() < width() || bounds.height() < height()) { return; }
+  const QPoint target(
+      qBound(bounds.left(), desired.x(), bounds.right() - width() + 1),
+      qBound(bounds.top(), desired.y(), bounds.bottom() - height() + 1));
+  const QRect selection = m_region.toAlignedRect();
+  const int   gap       = height() == kCompactHeight ? 2 : kGap;
+  const QRect avoid     = selection.adjusted(-gap, -gap, gap, gap);
+  QPoint      next      = target;
+  // A fullscreen Windows capture may have no outside position at all.
+  // Only a bar already excluded from capture can move over that selection.
+  bool outsideOnly = true;
+#ifdef Q_OS_WIN
+  outsideOnly = !m_indicatorExcluded;
+#endif
+  if (outsideOnly && avoid.intersects(QRect(target, size()))) {
+    // Slide along the nearest edge instead of freezing the drag when the
+    // pointer crosses the selection. Never drag an outside bar into it.
+    std::optional<QPoint> nearest;
+    for (const QPoint& candidate : {QPoint(target.x(), avoid.top() - height()),
+                                    QPoint(target.x(), avoid.bottom() + 1),
+                                    QPoint(avoid.left() - width(), target.y()),
+                                    QPoint(avoid.right() + 1, target.y())}) {
+      if (bounds.contains(QRect(candidate, size()))
+          && (!nearest
+              || (candidate - target).manhattanLength()
+                     < (*nearest - target).manhattanLength())) {
+        nearest = candidate;
+      }
+    }
+    if (!nearest) { return; }
+    next = *nearest;
+  }
+  if (next == m_indicatorPos) { return; }
+  if (m_previewPopup && m_previewPopup->isVisible()) {
+    m_previewPopup->hide();
+    invalidateCache();
+  }
+  applyPosition(next);
+  if (outsideOnly && !m_layerShellApplied
+      && frameGeometry().intersects(selection)) {
+    // Don't rely on a window manager honouring the requested coordinates.
+    hide();
+    m_dragOffset.reset();
+    emit scrollControlsUnavailable();
+  }
+}
+
 void RecordingIndicator::mousePressEvent(QMouseEvent* event) {
   if (event->button() != Qt::LeftButton) { return; }
   const QPoint pt = event->position().toPoint();
   if (stopButtonRect().contains(pt)) {
     emit stopRequested();
+  } else if (previewButtonRect().contains(pt)) {
+    toggleScrollPreview();
   } else if (m_countdownSeconds == 0 && secondaryButtonRect().contains(pt)) {
     if (m_scrollMode) {
-      emit resetRequested();
+      if (event->type() != QEvent::MouseButtonDblClick) { confirmReset(); }
     } else {
       emit pauseToggleRequested();
     }
+  } else if (m_scrollMode) {
+    setFocus(Qt::MouseFocusReason);
+    m_dragOffset = pt;
   }
+}
+
+void RecordingIndicator::mouseMoveEvent(QMouseEvent* event) {
+  if (!m_scrollMode) { return; }
+  if (m_dragOffset && event->buttons().testFlag(Qt::LeftButton)) {
+    const QPoint pointer = m_layerShellApplied
+                               ? m_indicatorPos + event->position().toPoint()
+                               : event->globalPosition().toPoint();
+    moveScrollBar(pointer - *m_dragOffset);
+    return;
+  }
+  const QPoint pt     = event->position().toPoint();
+  const bool   button = stopButtonRect().contains(pt)
+                        || secondaryButtonRect().contains(pt)
+                        || previewButtonRect().contains(pt);
+  setCursor(button ? Qt::PointingHandCursor : Qt::SizeAllCursor);
+}
+
+void RecordingIndicator::mouseReleaseEvent(QMouseEvent* event) {
+  if (event->button() == Qt::LeftButton && m_dragOffset) {
+    m_dragOffset.reset();
+    placeScrollPreview();
+  }
+}
+
+void RecordingIndicator::focusOutEvent(QFocusEvent* event) {
+  if (m_resetConfirmation.isActive()) {
+    m_resetConfirmation.stop();
+    invalidateCache();
+  }
+  QWidget::focusOutEvent(event);
 }
 
 void RecordingIndicator::keyPressEvent(QKeyEvent* event) {
@@ -647,8 +1131,9 @@ void RecordingIndicator::keyPressEvent(QKeyEvent* event) {
     event->accept();
     return;
   }
-  if (m_scrollMode && event->key() == Qt::Key_R) {
-    emit resetRequested();
+  if (m_scrollMode && event->key() == Qt::Key_R
+      && event->modifiers() == Qt::NoModifier) {
+    if (!event->isAutoRepeat()) { confirmReset(); }
     event->accept();
     return;
   }

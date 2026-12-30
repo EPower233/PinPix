@@ -13,6 +13,7 @@
 #include <QLoggingCategory>
 #include <QRegularExpression>
 #include <QTextStream>
+#include <QSettings>
 #include <cmath>
 #include <limits>
 
@@ -34,14 +35,15 @@ int main(int argc, char** argv) {
   }
 
   QApplication app(argc, argv);
-  QCoreApplication::setApplicationName(QStringLiteral("pinpix"));
-  QCoreApplication::setApplicationVersion(QStringLiteral("1.0.0"));
-  QCoreApplication::setOrganizationName(QStringLiteral("pinpix"));
+  QCoreApplication::setApplicationName(QStringLiteral("PinPixWindowsPreview"));
+  QCoreApplication::setApplicationVersion(QStringLiteral("1.0.0-win-preview.4"));
+  QCoreApplication::setOrganizationName(QStringLiteral("PinPix"));
+  QSettings::setDefaultFormat(QSettings::IniFormat);
   QCoreApplication::setOrganizationDomain(QStringLiteral("pinpix.local"));
   // app_id maps to KWin resourceClass; self-exclusion and --selftest Exec
   // checks rely on it.
   QGuiApplication::setDesktopFileName(QStringLiteral("pinpix"));
-  QGuiApplication::setApplicationDisplayName(QStringLiteral("PinPix"));
+  QGuiApplication::setApplicationDisplayName(QStringLiteral("PinPix (Windows Preview)"));
   QGuiApplication::setWindowIcon(pinpix::ui::appIcon());
 
   // Qt >= 6.5 supports per-window shells via LayerShellQt::Window::get().
@@ -70,7 +72,7 @@ int main(int argc, char** argv) {
 
   QCommandLineParser parser;
   parser.setApplicationDescription(pinpix::i18n::tr(
-      "PinPix — Native Linux (Wayland/X11) Screenshot & Pin Tool"));
+      "PinPix - Windows x64 testing build"));
   parser.addHelpOption();
   parser.addVersionOption();
 
@@ -137,7 +139,7 @@ int main(int argc, char** argv) {
       QStringLiteral("ms"));
   QCommandLineOption backendOption(
       QStringLiteral("backend"),
-      pinpix::i18n::tr("Backend: auto|wayland|kwin|wlroots|portal|x11"),
+      pinpix::i18n::tr("Backend: auto|windows"),
       QStringLiteral("name"),
       QStringLiteral("auto"));
   QCommandLineOption editOption(
@@ -406,7 +408,7 @@ int main(int argc, char** argv) {
   options.selftest      = parser.isSet(selftestOption);
   options.doctor        = parser.isSet(doctorOption);
   options.listWindows   = parser.isSet(listOption);
-  options.capture       = parser.isSet(captureOption);
+  options.capture       = parser.isSet(captureOption) || argc == 1;
   options.captureScreen = parser.isSet(screenOption);
   auto parseNonNegInt   = [](const QCommandLineParser& p,
                              const QCommandLineOption& opt,
@@ -438,7 +440,8 @@ int main(int argc, char** argv) {
   options.backend       = parser.value(backendOption).trimmed();
   static const QStringList kValidBackends{
       QStringLiteral("auto"),
-      QStringLiteral("wayland"),
+      QStringLiteral("windows"),
+                                          QStringLiteral("wayland"),
       QStringLiteral("kwin"),
       QStringLiteral("wayland-kwin"),
       QStringLiteral("wlroots"),

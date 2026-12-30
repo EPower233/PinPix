@@ -605,12 +605,10 @@ void SettingsDialog::updateHotkeyStatus() {
   const QString configured = m_settings->hotkey();
   const QString actual
       = m_backend ? m_backend->hotkeyStatus() : i18n::tr("(Unknown)");
-  QString text
-      = i18n::tr(
-            "Current: %1 (configured) · Registration: %2\nYou can also rebind "
-            "PinPix's capture action in KDE System Settings.")
-            .arg(configured.isEmpty() ? i18n::tr("Unbound") : configured,
-                 actual);
+  QString text = (i18n::currentLanguage().startsWith(QLatin1String("zh"))
+      ? QStringLiteral("当前设置 %1 · Windows 注册状态 %2")
+      : QStringLiteral("Configured %1 · Windows registration %2"))
+      .arg(configured.isEmpty() ? i18n::tr("Unbound") : configured,actual);
   if (!m_portalStatusText.isEmpty()) {
     text += QStringLiteral("\n") + m_portalStatusText;
   }

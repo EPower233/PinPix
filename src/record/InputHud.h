@@ -12,6 +12,7 @@
 #include <QVector>
 
 #include <memory>
+#include <vector>
 
 namespace pinpix {
 

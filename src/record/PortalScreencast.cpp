@@ -1,3 +1,37 @@
+#ifdef _WIN32
+#include "record/PortalScreencast.h"
+
+namespace pinpix {
+
+namespace {
+QString portalUnavailable() {
+  return QStringLiteral("The Linux ScreenCast portal is unavailable on Windows.");
+}
+}  // namespace
+
+PortalScreencast::PortalScreencast(QObject* parent) : QObject(parent) {}
+QString PortalScreencast::Result::describe() const { return error; }
+void PortalScreencast::start(const QString&, uint, Callback callback, bool) {
+  Result result;
+  result.error = portalUnavailable();
+  if (callback) { callback(result); }
+}
+int PortalScreencast::openPipeWireRemote(QString* error) {
+  if (error) { *error = portalUnavailable(); }
+  return -1;
+}
+void PortalScreencast::closeSession() {}
+QString PortalScreencast::hostAppId() { return {}; }
+bool PortalScreencast::registerHostAppId(const QString&, QString* error) {
+  if (error) { *error = portalUnavailable(); }
+  return false;
+}
+int PortalScreencast::portalVersion() { return 0; }
+void PortalScreencast::onPortalResponse(uint, const QVariantMap&) {}
+
+}  // namespace pinpix
+
+#else
 #include "record/PortalScreencast.h"
 
 #include "i18n/I18n.h"
@@ -539,3 +573,4 @@ void PortalScreencast::closeSession() {
 }
 
 }  // namespace pinpix
+#endif  // _WIN32

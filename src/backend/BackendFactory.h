@@ -14,6 +14,9 @@ enum class BackendKind {
   WaylandWlroots,
   WaylandPortal,
   X11,
+#ifdef Q_OS_WIN
+  Windows,
+#endif
 };
 
 struct BackendChoice {

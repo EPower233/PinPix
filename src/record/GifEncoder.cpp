@@ -18,6 +18,9 @@
 #include <QTemporaryFile>
 #include <QThread>
 
+#ifdef Q_OS_WIN
+#include <QtCore/qt_windows.h>
+#else
 #include <grp.h>
 #include <pwd.h>
 #include <signal.h>
@@ -26,6 +29,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#endif
 
 namespace pinpix {
 
@@ -36,6 +40,45 @@ constexpr int kFinishTimeoutMs = 60000;
 // long clips.
 constexpr int kTranscodeTimeoutMs = 600000;
 
+#ifdef Q_OS_WIN
+// Use per-user LocalAppData. Never follow junctions under that directory.
+bool privateRecordingDirectory(bool create, QString* detail = nullptr) {
+  QString path = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+  if (path.isEmpty() || !QDir::isAbsolutePath(path)) { return false; }
+  for (const auto& part : {QStringLiteral("PinPix"), QStringLiteral("recording")}) {
+    path = QDir(path).filePath(part);
+    if (create && !QFileInfo::exists(path)) { QDir().mkdir(path); }
+    const auto native = QDir::toNativeSeparators(path).toStdWString();
+    const DWORD flags = GetFileAttributesW(native.c_str());
+    if (flags == INVALID_FILE_ATTRIBUTES || !(flags & FILE_ATTRIBUTE_DIRECTORY)
+        || (flags & FILE_ATTRIBUTE_REPARSE_POINT)) {
+      if (detail) {
+        *detail = i18n::tr("Cannot safely use recording cache directory: %1")
+                      .arg(path);
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+bool recordingProcessExited(const QString& id) {
+  bool ok = false;
+  const DWORD pid = id.toUInt(&ok);
+  if (!ok || !pid) { return false; }
+  HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+  if (!process) { return GetLastError() == ERROR_INVALID_PARAMETER; }
+  const DWORD state = WaitForSingleObject(process, 0);
+  CloseHandle(process);
+  return state == WAIT_OBJECT_0;
+}
+
+QString windowsMediaTool(const QString& fileName) {
+  const QString local = QDir(QCoreApplication::applicationDirPath()).filePath(fileName);
+  if (QFileInfo(local).isFile()) { return local; }
+  return QStandardPaths::findExecutable(fileName);
+}
+#else
 // Returns true if dirGid is the user's private primary group (UPG, common under
 // umask 0002).
 bool isUserPrivateGroup(gid_t dirGid, uid_t uid) {
@@ -147,6 +190,7 @@ bool privateRecordingDirectory(bool create, QString* detail = nullptr) {
   return true;
 }
 
+#endif
 bool fail(QString* error, const QString& message) {
   if (error) { *error = message; }
   return false;
@@ -234,7 +278,11 @@ QStringList mp4Options(int quality = 2) {
 }
 
 QString ffprobePath() {
+#ifdef Q_OS_WIN
+  return windowsMediaTool(QStringLiteral("ffprobe.exe"));
+#else
   return QStandardPaths::findExecutable(QStringLiteral("ffprobe"));
+#endif
 }
 }  // namespace
 
@@ -245,7 +293,11 @@ GifEncoder::~GifEncoder() {
 }
 
 QString GifEncoder::ffmpegPath() {
+#ifdef Q_OS_WIN
+  return windowsMediaTool(QStringLiteral("ffmpeg.exe"));
+#else
   return QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+#endif
 }
 
 bool GifEncoder::ffmpegAvailable() {
@@ -373,13 +425,22 @@ QStringList GifEncoder::mp4EncodeArgs(const QString& intermediatePath,
 }
 
 QString GifEncoder::intermediateDirectory() {
+#ifdef Q_OS_WIN
+  const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+  return base.isEmpty() ? QString() : QDir(base).filePath(QStringLiteral("PinPix/recording"));
+#else
   // NOTE: Do not use QStandardPaths::CacheLocation, which varies with app/org
   // names. Keep a fixed path matching the portal restore token location so
   // cleanup is predictable.
   return QDir::homePath() + QStringLiteral("/.cache/pinpix/recording");
+#endif
 }
 
 int GifEncoder::cleanStaleIntermediates() {
+#ifdef Q_OS_WIN
+  // Preserve orphaned files for explicit recovery or removal by the user.
+  return 0;
+#else
   if (!privateRecordingDirectory(false)) { return 0; }
   const QDir dir(intermediateDirectory());
   // Also matches legacy files without a random suffix; Linux PIDs are strictly
@@ -409,6 +470,7 @@ int GifEncoder::cleanStaleIntermediates() {
     }
   }
   return removed;
+#endif
 }
 
 QString GifEncoder::recoverySidecarPath(const QString& intermediatePath) {
@@ -510,6 +572,11 @@ bool GifEncoder::probeRecoverableMedia(const QString& path,
 }
 
 bool GifEncoder::isManagedAudioFile(const QString& path) {
+#ifdef Q_OS_WIN
+  // Windows capture never creates audio files. Ignore paths in old sidecars.
+  Q_UNUSED(path)
+  return false;
+#else
   if (path.isEmpty() || !privateRecordingDirectory(false)) { return false; }
   const QFileInfo fi(path);
   if (fi.isSymLink() || !fi.exists()) { return false; }
@@ -524,22 +591,30 @@ bool GifEncoder::isManagedAudioFile(const QString& path) {
   if (::lstat(native.constData(), &st) != 0) { return false; }
   return S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode) && st.st_uid == ::geteuid()
          && st.st_nlink == 1;
+#endif
 }
 
 QVector<RecoverableRecording> GifEncoder::findRecoverableRecordings() {
   QVector<RecoverableRecording> out;
+#ifdef Q_OS_WIN
+  if (!ffmpegAvailable()) { return out; }
+#endif
   if (!privateRecordingDirectory(false)) { return out; }
   const QDir                      dir(intermediateDirectory());
   static const QRegularExpression pattern(QStringLiteral(
-      R"(\Apinpix-record-([1-9][0-9]{0,6})(?:-[A-Za-z0-9]{6})?\.(?:mkv|mp4)\z)"));
+      R"(\Apinpix-record-([1-9][0-9]{0,9})(?:-[A-Za-z0-9]{6})?\.(?:mkv|mp4)\z)"));
   const auto files = dir.entryList(QDir::Files | QDir::NoSymLinks, QDir::Time);
   for (const QString& name : files) {
     const auto match = pattern.match(name);
     if (!match.hasMatch()) { continue; }
+#ifdef Q_OS_WIN
+    if (!recordingProcessExited(match.captured(1))) { continue; }
+#else
     const int pid = match.captured(1).toInt();
     if (pid <= 0 || pid >= (1 << 22) || ::kill(pid, 0) == 0 || errno != ESRCH) {
       continue;
     }
+#endif
     const QString   path = dir.filePath(name);
     const QFileInfo fi(path);
     const QString   sidecar    = recoverySidecarPath(path);
@@ -1107,11 +1182,15 @@ bool GifEncoder::transcode(const QString&                intermediatePath,
                          QString::fromLocal8Bit(process.readAllStandardError())
                              .trimmed()));
   }
+#ifdef Q_OS_WIN
+  if (!pending.renameOverwrite(output.absoluteFilePath())) {
+#else
   // Use POSIX rename(2) for atomic overwrite; QFile::rename fails if the target
   // exists.
   if (std::rename(QFile::encodeName(destination).constData(),
                   QFile::encodeName(output.absoluteFilePath()).constData())
       != 0) {
+#endif
     return fail(error,
                 i18n::tr("Failed to save file. Please check the path and write "
                          "permissions: %1")

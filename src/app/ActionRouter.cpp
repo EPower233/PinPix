@@ -4,6 +4,8 @@
 #include "util/Log.h"
 
 #include <QElapsedTimer>
+#include <QDir>
+#include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -54,9 +56,8 @@ QVector<ActionSpec> ActionRouter::residentActions() {
 }
 
 QString ActionRouter::socketPath() {
-  const QString runtime
-      = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-  return runtime + QStringLiteral("/pinpix.sock");
+  const auto key = QCryptographicHash::hash(QDir::homePath().toUtf8(),QCryptographicHash::Sha256).toHex().left(16);
+  return QStringLiteral("PinPix-Windows-Preview-") + QString::fromLatin1(key);
 }
 
 bool ActionRouter::forwardAction(const QString& command) {
@@ -220,7 +221,7 @@ bool ActionRouter::parseRecordCommand(const QString&    command,
 
 bool ActionRouter::startServer() {
   auto lock
-      = std::make_unique<QLockFile>(socketPath() + QStringLiteral(".lock"));
+      = std::make_unique<QLockFile>(QDir::temp().filePath(socketPath() + QStringLiteral(".lock")));
   if (!lock->tryLock(0)) {
     SS_WARN() << "[app] another instance already holds the service lock";
     return false;

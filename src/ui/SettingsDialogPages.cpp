@@ -1,3 +1,4 @@
+#include <QStyle>
 // Settings dialog core pages: Region/OCR, Post-Capture, Pin, Save, Interface,
 // Global Hotkeys, and Screen Recording.
 #include "ui/SettingsDialog.h"
@@ -283,6 +284,7 @@ QWidget* SettingsDialog::buildSavePage(QWidget* parent) {
   m_browseDirButton->setObjectName(QStringLiteral("browseSaveDir"));
   m_browseDirButton->setIcon(ui::icon(
       {QStringLiteral("folder-open"), QStringLiteral("document-open")}));
+  if (m_browseDirButton->icon().isNull()) m_browseDirButton->setIcon(style()->standardIcon(QStyle::SP_DirOpenIcon));
   m_browseDirButton->setIconSize(QSize(ui::spec::iconSize, ui::spec::iconSize));
   m_browseDirButton->setToolTip(i18n::tr("Select Save Directory"));
   dirLayout->addWidget(m_browseDirButton);
@@ -349,12 +351,14 @@ QWidget* SettingsDialog::buildUiPage(QWidget* parent) {
                 page));
 
   m_trayBox = new QCheckBox(i18n::tr("Keep in System Tray"), page);
+  m_trayBox->hide();
   m_trayBox->setObjectName(QStringLiteral("trayPersistent"));
   form->addRow(QString(), m_trayBox);
 
   m_autostartBox = new QCheckBox(
       i18n::tr("Start automatically on desktop login (XDG Autostart)"),
       page);
+  m_autostartBox->hide();
   m_autostartBox->setObjectName(QStringLiteral("autostartEnabled"));
   form->addRow(QString(), m_autostartBox);
 
@@ -574,6 +578,7 @@ QWidget* SettingsDialog::buildHotkeyPage(QWidget* parent) {
 
   auto* portalButton
       = new QPushButton(i18n::tr("Request System Authorization…"), page);
+  portalButton->hide();
   portalButton->setObjectName(QStringLiteral("portalRequestHotkey"));
   portalButton->setToolTip(i18n::tr(
       "PinPix registers global shortcuts directly with the system: a dialog "
@@ -581,6 +586,7 @@ QWidget* SettingsDialog::buildHotkeyPage(QWidget* parent) {
       "them on the spot. Your choice is remembered by the desktop."));
   auto* portalConfigure
       = new QPushButton(i18n::tr("Change System Shortcuts…"), page);
+  portalConfigure->hide();
   portalConfigure->setObjectName(QStringLiteral("portalConfigureHotkey"));
   portalConfigure->setToolTip(i18n::tr(
       "Open the system shortcut configuration dialog to edit this binding"));
@@ -600,6 +606,7 @@ QWidget* SettingsDialog::buildHotkeyPage(QWidget* parent) {
 
   m_kdeKeysButton
       = new QPushButton(i18n::tr("Open KDE Shortcuts Settings…"), page);
+  m_kdeKeysButton->hide();
   m_kdeKeysButton->setObjectName(QStringLiteral("openKdeKeys"));
   m_kdeKeysButton->setIcon(ui::iconSettings());
   m_kdeKeysButton->setToolTip(
@@ -716,11 +723,6 @@ QWidget* SettingsDialog::buildHotkeyPage(QWidget* parent) {
     dlg.exec();
   });
 
-  form->addRow(hintLabel(
-      i18n::tr(
-          "Add PinPix in KDE Shortcut settings to assign keys for clipboard "
-          "pinning, restoring pins, history, and screen recording."),
-      page));
   return page;
 }
 
@@ -766,6 +768,7 @@ QWidget* SettingsDialog::buildRecordPage(QWidget* parent) {
   m_quickRecordMp4Box->setObjectName(QStringLiteral("quickRecordAutoMp4"));
   form->addRow(QString(), m_quickRecordMp4Box);
 
+  const int mediaRow = form->rowCount();
   m_recordSysAudioBox
       = new QCheckBox(i18n::tr("Record system audio (Pulse/PipeWire)"), page);
   m_recordSysAudioBox->setObjectName(QStringLiteral("recordSystemAudio"));
@@ -826,14 +829,10 @@ QWidget* SettingsDialog::buildRecordPage(QWidget* parent) {
                                        i18n::tr("Bottom Left"),
                                        i18n::tr("Bottom Right")});
   form->addRow(i18n::tr("Camera Position"), m_recordWebcamCornerCombo);
-
-  form->addRow(hintLabel(
-      i18n::tr(
-          "FFV1 preserves image quality with larger temporary files. MP4 suits "
-          "longer recordings with some transcoding loss. Start recording from "
-          "the tray menu; afterward you can trim the timeline, crop, adjust "
-          "speed, and export as GIF, MP4, or animated WebP."),
-      page));
+  for(int row=mediaRow;row<form->rowCount();++row) form->setRowVisible(row,false);
+  form->addRow(hintLabel(i18n::currentLanguage().startsWith(QLatin1String("zh"))
+      ? QStringLiteral("Windows 内测版仅支持无声录屏。请自行提供 ffmpeg.exe 和 ffprobe.exe，放在 PinPix.exe 旁或加入 PATH。")
+      : QStringLiteral("Windows preview supports silent recording only. Supply ffmpeg.exe and ffprobe.exe beside PinPix.exe or on PATH."), page));
   return page;
 }
 

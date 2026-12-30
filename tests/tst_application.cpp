@@ -1,6 +1,7 @@
 #include "app/Application.h"
 #include "app/HotkeyController.h"
 #include "app/RecordingController.h"
+#include "app/Tray.h"
 #include "backend/CaptureBackend.h"
 #include "config/Settings.h"
 #include "config/ShortcutMap.h"
@@ -13,32 +14,45 @@
 #include "record/GifEncoder.h"
 #include "record/GifRecorder.h"
 #include "scroll/ScrollCapturer.h"
+#include "ui/FloatingBall.h"
 #include "ui/RecordingIndicator.h"
 #include "ui/SaveExportDialog.h"
 #include "ui/SettingsDialog.h"
 
 #include <QAbstractButton>
+#include <QAction>
 #include <QApplication>
 #include <QFile>
+#include <QFocusEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QMenu>
 #include <QMessageBox>
+#include <QMouseEvent>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QScreen>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QtTest>
 
 namespace pinpix {
 
 class ChangingBackend : public CaptureBackend {
 public:
+  void triggerCaptureHotkey() {
+    QVERIFY(m_hotkeyCallback);
+    m_hotkeyCallback();
+  }
   QString name() const override { return QStringLiteral("test"); }
   bool    initialize(QString*) override { return true; }
   void    refresh() override {
@@ -344,6 +358,312 @@ private slots:
     QTRY_VERIFY(application.m_overlay->isVisible());
     QCOMPARE(source->captures, 2);
     application.m_overlay->selectionCancelled();
+  }
+
+  void residentCaptureActionsFinishScrollWithoutOpeningAnotherOverlay() {
+    Settings settings;
+    settings.setPortalHotkeyAsked(true);
+    settings.setTrayPersistent(true);
+    settings.setFloatingBallEnabled(true);
+    settings.setPinRestoreSession(false);
+    settings.setIgnoredApps({QStringLiteral("ignored")});
+    Options options;
+    options.noCopy      = true;
+    auto        backend = std::make_unique<ChangingBackend>();
+    auto*       source  = backend.get();
+    Application app(options, std::move(backend), nullptr);
+    QVERIFY(app.startServer());
+    app.startResident();
+    QVERIFY(app.m_tray && app.m_floatingBall);
+    QSignalSpy delivered(app.recording(), &RecordingController::scrollCaptured);
+    QSignalSpy stopped(app.recording()->scrollCapturer(),
+                       &ScrollCapturer::stopped);
+
+    for (int round = 0; round < 4; ++round) {
+      source->triggerCaptureHotkey();
+      QVERIFY(app.isAnyOverlayVisible());
+      SelectionResult selection;
+      selection.logicalRect = QRectF(50, 50, 200 + round, 120);
+      app.m_overlay->setAnnotationEnabled(true);
+      app.handleSelection(selection);
+      QVERIFY(app.m_overlay->isAnnotating());
+      app.m_overlay->annotationConfirmed(selection,
+                                         Overlay::ConfirmAction::Scroll);
+      QTRY_VERIFY_WITH_TIMEOUT(app.recording()->isScrolling(), 2000);
+      QVERIFY(app.recording()->scrollCapturer()->stitcher().started());
+      QVERIFY(!app.isAnyOverlayVisible());
+      const auto   generation = app.m_captureGeneration;
+      QLocalSocket socket;
+      if (round == 0) {
+        app.startDelayedCapture(3);
+        QCOMPARE(app.m_captureDelayRemaining, 0);
+        QVERIFY(app.recording()->isScrolling());
+        WindowInfo ignored;
+        ignored.appId  = QStringLiteral("ignored");
+        ignored.active = ignored.visible = true;
+        source->windowList               = {ignored};
+        source->triggerCaptureHotkey();
+        QVERIFY(!app.recording()->isScrolling());
+        source->triggerCaptureHotkey();  // Ignore new captures as usual.
+        source->windowList.clear();
+      } else if (round == 1) {
+        socket.connectToServer(Application::socketPath());
+        QVERIFY(socket.waitForConnected());
+        socket.write("capture\n");
+        socket.flush();
+      } else if (round == 2) {
+        app.m_tray->captureRequested();
+      } else {
+        app.m_floatingBall->captureRequested();
+      }
+      QTRY_VERIFY_WITH_TIMEOUT(!app.recording()->isScrolling(), 2000);
+      QCOMPARE(stopped.count(), round + 1);
+      QCOMPARE(delivered.count(), round + 1);
+      QCOMPARE(app.m_lastImage.size(), selection.logicalRect.size().toSize());
+      QCOMPARE(app.m_captureGeneration, generation);
+      QVERIFY(!app.m_capturePreparing && !app.isAnyOverlayVisible());
+      QVERIFY(!app.m_recordingIndicator->isVisible());
+    }
+
+    // Cover all available screens so even the compact bar cannot be placed.
+    QRect bounds;
+    for (auto* screen : QGuiApplication::screens()) {
+      bounds = bounds.united(screen->geometry());
+    }
+    SelectionResult fullScreen;
+    fullScreen.logicalRect = bounds;
+    auto*      menu        = app.m_tray->contextMenu();
+    const auto original    = menu->actions();
+    QSignalSpy messages(app.m_tray.get(), &Tray::notify);
+    app.recording()->startScrollCapture(fullScreen);
+    QVERIFY(app.recording()->isScrolling());
+    QVERIFY(!app.m_recordingIndicator->isVisible());
+    QCOMPARE(messages.count(), 0);
+    QCOMPARE(menu->actions().size(), original.size() + 1);
+    app.ensureScrollStopAction();
+    QCOMPARE(menu->actions().size(), original.size() + 1);
+    menu->actions().first()->trigger();
+    QVERIFY(!app.recording()->isScrolling());
+    QCOMPARE(menu->actions(), original);
+    QCOMPARE(delivered.count(), 5);
+    QCOMPARE(messages.count(), 1);
+  }
+
+  void scrollPartialPromptCanResumeOrKeep() {
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+      QSKIP("Requires the offscreen Qt platform used by CTest");
+    }
+    Options options;
+    options.noCopy = true;
+    Application     app(options, std::make_unique<ChangingBackend>(), nullptr);
+    SelectionResult selection;
+    selection.logicalRect = QRectF(100, 100, 120, 160);
+    app.recording()->startScrollCapture(selection);
+    auto* scroll = app.recording()->scrollCapturer();
+    QVERIFY(scroll->stitcher().started());
+    scroll->m_config.confirmPartialStop = true;
+    scroll->tick();  // Fake backend switches from solid red to solid blue.
+    QVERIFY(scroll->hasMissingView());
+    QSignalSpy done(scroll, &ScrollCapturer::finished);
+    const auto prompt = [&]() -> QMessageBox* {
+      for (auto* box : app.m_recordingIndicator->findChildren<QMessageBox*>()) {
+        if (box->isVisible()) { return box; }
+      }
+      return nullptr;
+    };
+    scroll->stop();
+    QVERIFY(prompt());
+    QTest::keyClick(prompt(), Qt::Key_Escape);
+    QTRY_VERIFY_WITH_TIMEOUT(!scroll->m_confirming, 1000);
+    QVERIFY(done.isEmpty());
+    QVERIFY(scroll->isRunning() && scroll->hasMissingView());
+    scroll->stop();
+    auto* box = prompt();
+    QVERIFY(box);
+    QAbstractButton* keep = nullptr;
+    for (auto* button : box->buttons()) {
+      if (box->buttonRole(button) == QMessageBox::AcceptRole) { keep = button; }
+    }
+    QVERIFY(keep);
+    keep->click();
+    QCOMPARE(done.count(), 1);
+    QVERIFY(scroll->isPartial());
+    QVERIFY(!scroll->isRunning());
+    QVERIFY(!prompt());
+  }
+
+  void untimedOneShotMustHaveControls() {
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+      QSKIP("Requires the offscreen Qt platform used by CTest");
+    }
+    Options options;
+    options.scrollCapture = true;
+    options.noCopy        = true;
+    auto        backend   = std::make_unique<ChangingBackend>();
+    auto*       source    = backend.get();
+    Application app(options, std::move(backend), nullptr);
+    auto*       scroll = app.recording()->scrollCapturer();
+    scroll->disconnect(app.recording());  // Keep the test event loop alive.
+    QSignalSpy failed(scroll, &ScrollCapturer::failed);
+    QRect      bounds;
+    for (auto* screen : QGuiApplication::screens()) {
+      bounds = bounds.united(screen->geometry());
+    }
+    SelectionResult selection;
+    selection.logicalRect = bounds;
+    app.recording()->startScrollCapture(selection);
+    QCOMPARE(failed.count(), 1);
+    QVERIFY(failed.first().first().toString().contains(
+        QStringLiteral("--scroll-ms")));
+    QCOMPARE(source->captures, 0);
+    app.m_options.scrollMs = 5000;
+    app.recording()->startScrollCapture(selection);
+    QCOMPARE(source->captures, 1);
+    QVERIFY(scroll->isRunning());
+    scroll->stop();
+  }
+
+  void scrollWindowCloseWaitsForCaptureToStop() {
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+      QSKIP("Requires the offscreen Qt platform used by CTest");
+    }
+    RecordingIndicator bar;
+    QSignalSpy         stops(&bar, &RecordingIndicator::stopRequested);
+    const QRectF       region(100, 100, 100, 100);
+    bar.showForScroll(region, {});
+    QImage thumbnail(60, 80, QImage::Format_RGB32);
+    thumbnail.fill(Qt::red);
+    bar.updateScrollPreview(thumbnail, 2);
+    const auto visible = [](const QString& title) {
+      for (auto* window : QApplication::topLevelWidgets()) {
+        if (window->isVisible() && window->windowTitle() == title) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const auto preview = QStringLiteral("pinpix-scroll-preview");
+    const auto border  = QStringLiteral("pinpix-scroll-border");
+    // A pending partial-save decision must leave all controls available.
+    QVERIFY(!bar.close());
+    QCOMPARE(stops.count(), 1);
+    QVERIFY(bar.isVisible() && visible(preview) && visible(border));
+
+    bar.hideIndicator();  // ScrollCapturer::stopped
+    QVERIFY(!bar.isVisible() && !visible(preview) && !visible(border));
+    bar.showCountdown(region, 3);
+    QVERIFY(bar.close());
+    QCOMPARE(stops.count(), 1);
+  }
+
+  void scrollResetNeedsTwoDeliberateActions() {
+    RecordingIndicator bar;
+    bar.showForScroll(QRectF(100, 100, 100, 100), {});
+    QSignalSpy resets(&bar, &RecordingIndicator::resetRequested);
+    QSignalSpy stops(&bar, &RecordingIndicator::stopRequested);
+    QTest::keyClick(&bar, Qt::Key_R, Qt::ControlModifier);
+    QTest::keyClick(&bar, Qt::Key_R);
+    QCOMPARE(resets.count(), 0);
+    QKeyEvent held(QEvent::KeyPress,
+                   Qt::Key_R,
+                   Qt::NoModifier,
+                   QStringLiteral("r"),
+                   true);
+    QCoreApplication::sendEvent(&bar, &held);
+    QCOMPARE(resets.count(), 0);
+    bar.updateScrollStats(900, 2);
+    QTest::keyClick(&bar, Qt::Key_R);
+    QCOMPARE(resets.count(), 1);
+
+    // Reset and Confirm share the same painted button, just left of Done.
+    const QPoint reset(bar.width() - 112, bar.height() / 2);
+    QTest::mouseClick(&bar, Qt::LeftButton, Qt::NoModifier, reset);
+    QCOMPARE(resets.count(), 1);
+    QTest::mouseClick(&bar, Qt::LeftButton, Qt::NoModifier, reset);
+    QCOMPARE(resets.count(), 2);
+    QCOMPARE(stops.count(), 0);
+  }
+
+  void scrollResetConfirmationExpiresOnFocusLossOrRestart() {
+    RecordingIndicator bar;
+    const QRectF       region(100, 100, 100, 100);
+    bar.showForScroll(region, {});
+    QSignalSpy resets(&bar, &RecordingIndicator::resetRequested);
+    QTest::keyClick(&bar, Qt::Key_R);
+    QFocusEvent lost(QEvent::FocusOut);
+    QCoreApplication::sendEvent(&bar, &lost);
+    QTest::keyClick(&bar, Qt::Key_R);
+    QCOMPARE(resets.count(), 0);
+    bar.updateScrollStats(0, 0);  // In-place reset without a new session.
+    QTest::keyClick(&bar, Qt::Key_R);
+    QCOMPARE(resets.count(), 0);
+    bar.hideIndicator();
+    bar.showForScroll(region, {});
+    QTest::keyClick(&bar, Qt::Key_R);
+    QCOMPARE(resets.count(), 0);
+    QTest::keyClick(&bar, Qt::Key_R);
+    QCOMPARE(resets.count(), 1);
+  }
+
+  void scrollStatusDragStaysOutsideSelection() {
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+      QSKIP("Requires the offscreen Qt platform used by CTest");
+    }
+    RecordingIndicator bar;
+    const QRect        selection(30, 160, 160, 120);
+    bar.showForScroll(selection, {});
+    QVERIFY(bar.isVisible());
+    const QPoint start = bar.pos();
+    const QPoint hit(48, bar.height() / 2);
+    const QPoint delta(28, 12);  // Diagonally into the selection.
+    QTest::mousePress(&bar, Qt::LeftButton, Qt::NoModifier, hit);
+    QMouseEvent move(QEvent::MouseMove,
+                     QPointF(hit + delta),
+                     QPointF(bar.mapToGlobal(hit + delta)),
+                     Qt::NoButton,
+                     Qt::LeftButton,
+                     Qt::NoModifier);
+    QCoreApplication::sendEvent(&bar, &move);
+    QTest::mouseRelease(&bar, Qt::LeftButton, Qt::NoModifier, hit);
+    QVERIFY(bar.x() > start.x());
+    QVERIFY(!bar.frameGeometry().intersects(selection));
+  }
+
+  void scrollPreviewConsumesClickAndStaysCollapsed() {
+    // CTest supplies a virtual screen. Native compositors can suppress the
+    // popup if a safe position outside the selection cannot be guaranteed.
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+      QSKIP("Requires the offscreen Qt platform used by CTest");
+    }
+    RecordingIndicator bar;
+    bar.showForScroll(QRectF(100, 100, 100, 100), {});
+    QImage thumbnail(60, 80, QImage::Format_RGB32);
+    thumbnail.fill(Qt::blue);
+    bar.updateScrollPreview(thumbnail, 0);
+    QPointer<QToolButton> preview;
+    for (auto* window : QApplication::topLevelWidgets()) {
+      if (window->isVisible()
+          && window->windowTitle() == QStringLiteral("pinpix-scroll-preview")) {
+        preview = qobject_cast<QToolButton*>(window);
+        break;
+      }
+    }
+    QVERIFY(preview);
+    QVERIFY(!preview->windowFlags().testFlag(Qt::WindowTransparentForInput));
+    QVERIFY(!preview->testAttribute(Qt::WA_TransparentForMouseEvents));
+    QTest::mousePress(preview.data(), Qt::LeftButton);
+    QVERIFY(preview && preview->isVisible());
+    QTest::mouseRelease(preview.data(), Qt::LeftButton);
+    QVERIFY(preview && !preview->isVisible());
+    thumbnail.fill(Qt::red);
+    bar.updateScrollPreview(thumbnail, 2);
+    QVERIFY(preview && !preview->isVisible());
+    // The bar exposes a Preview button to the left of Reset while collapsed.
+    QTest::mouseClick(&bar,
+                      Qt::LeftButton,
+                      Qt::NoModifier,
+                      QPoint(bar.width() - 192, bar.height() / 2));
+    QVERIFY(preview && preview->isVisible());
   }
 
   void scrollUsesThirtyMinuteFallback() {

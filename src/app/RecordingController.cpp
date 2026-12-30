@@ -20,13 +20,17 @@
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QFile>
+#include <QGuiApplication>
 #include <QMessageBox>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScopedValueRollback>
 #include <QTextStream>
 #include <QTimer>
 
+#ifndef Q_OS_WIN
 #include <unistd.h>
+#endif
 
 namespace pinpix {
 
@@ -53,6 +57,52 @@ RecordingController::RecordingController(RecordingHost host, QObject* parent)
           &ScrollCapturer::failed,
           this,
           &RecordingController::onScrollFailed);
+  connect(
+      m_scrollCapturer.get(),
+      &ScrollCapturer::partialStopRequested,
+      this,
+      [this]() {
+        auto* scroll = m_scrollCapturer.get();
+        auto* bar    = m_host.indicator;
+        if (!bar) {
+          scroll->resolvePartialStop(true);
+          return;
+        }
+        auto* box = new QMessageBox(bar);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setWindowFlag(Qt::WindowStaysOnTopHint);
+        box->setWindowTitle(QStringLiteral("PinPix"));
+        box->setTextFormat(Qt::PlainText);
+        box->setText(
+            i18n::tr("The current view is missing from the screenshot."));
+        const auto& stitcher = scroll->stitcher();
+        const QSize size     = stitcher.outputSize();
+        box->setInformativeText(
+            i18n::tr("The matched part is %1 × %2 px. Scroll back to the last "
+                     "matched view to continue, or keep only this part.")
+                .arg(size.width())
+                .arg(size.height()));
+        box->setIconPixmap(QPixmap::fromImage(
+            stitcher.trustedViewport().scaled(280,
+                                              200,
+                                              Qt::KeepAspectRatio,
+                                              Qt::SmoothTransformation)));
+        auto* resume = box->addButton(i18n::tr("Continue capture"),
+                                      QMessageBox::RejectRole);
+        auto* keep   = box->addButton(i18n::tr("Keep partial image"),
+                                      QMessageBox::AcceptRole);
+        box->setDefaultButton(resume);
+        box->setEscapeButton(resume);
+        connect(box, &QDialog::finished, scroll, [box, scroll, keep]() {
+          scroll->resolvePartialStop(box->clickedButton() == keep);
+        });
+        // Timeout remains authoritative. Never run a nested event loop.
+        connect(scroll, &ScrollCapturer::stopped, box, [box]() {
+          box->hide();
+          box->deleteLater();
+        });
+        box->open();
+      });
 
   m_recorder      = std::make_unique<GifRecorder>();
   m_audioCapturer = std::make_unique<AudioCapturer>(this);
@@ -525,6 +575,30 @@ bool RecordingController::beginRecordingNow(const QRectF& region) {
   m_recorder->setDeferExport(m_recordingRequest.saveTo.isEmpty());
   m_recorder->setLossless(m_host.settings->recordLossless());
 
+#ifdef Q_OS_WIN
+  if (!GifEncoder::ffmpegAvailable()) {
+    m_lastRecordError = i18n::currentLanguage().startsWith(QLatin1String("zh"))
+        ? QStringLiteral("录屏需要 FFmpeg。请将 ffmpeg.exe 放在 PinPix 程序旁，或将其目录加入 PATH。")
+        : QStringLiteral("Recording requires FFmpeg. Place ffmpeg.exe beside PinPix or add it to PATH.");
+    QTextStream(stderr) << "RECORD_ERROR " << m_lastRecordError << "\n";
+    return false;
+  }
+  m_recorder->setFramePostProcessor({});
+  m_recorder->setAudioPath({});
+  QString error;
+  if (!m_recorder->start(m_host.backend, region, m_host.settings->gifFps(), &error)) {
+    m_lastRecordError = error;
+    QTextStream(stderr) << "RECORD_ERROR " << error << "\n";
+    return false;
+  }
+  if (m_host.settings->recordInputHud() || m_host.settings->recordWebcamEnabled()
+      || m_host.settings->recordSystemAudio() || m_host.settings->recordMicrophone()) {
+    emit notificationRequested(i18n::currentLanguage().startsWith(QLatin1String("zh"))
+        ? QStringLiteral("此 Windows 版仅录制屏幕画面，暂不支持音频、摄像头和键鼠提示。")
+        : QStringLiteral("This Windows build records screen video only. Audio, webcam and input overlays are unavailable."));
+  }
+  QTextStream(stdout) << "RECORD_SOURCE polling (Windows)\n";
+#else
   // Key/click HUD and webcam PiP frame post-processing.
   const bool hudOn = m_host.settings->recordInputHud();
   const bool camOn = m_host.settings->recordWebcamEnabled();
@@ -618,6 +692,7 @@ bool RecordingController::beginRecordingNow(const QRectF& region) {
       return false;
     }
   }
+#endif
   if (m_stopRequestedWhileStarting) {
     m_stopRequestedWhileStarting = false;
     const bool quitAfter         = m_recordingRequest.quitWhenFinished;
@@ -644,6 +719,16 @@ bool RecordingController::beginRecordingNow(const QRectF& region) {
   return true;
 }
 
+#ifdef Q_OS_WIN
+RecordingController::StreamStart RecordingController::startPipeWireRecording(
+    const QRectF&, int, QString* error) {
+  if (error) { *error = QStringLiteral("PipeWire is unavailable on Windows."); }
+  return StreamStart::Unavailable;
+}
+
+void RecordingController::stopPipeWireRecording() {}
+
+#else
 RecordingController::StreamStart RecordingController::startPipeWireRecording(
     const QRectF& region,
     int           fps,
@@ -773,6 +858,7 @@ void RecordingController::stopPipeWireRecording() {
   }
 }
 
+#endif
 void RecordingController::releaseAuxiliaryCapture(bool abortAudio) {
   if (m_audioCapturer) {
     if (abortAudio) {
@@ -942,6 +1028,9 @@ void RecordingController::onRecordingFinished(const QString& gifPath,
   if (!error.isEmpty()) {
     out << "RECORD_ERROR " << error << "\n";
     out.flush();
+#ifdef Q_OS_WIN
+    if (!m_recordingRequest.quitWhenFinished) { emit errorOccurred(error); }
+#endif
     if (m_recordingRequest.quitWhenFinished) { QCoreApplication::exit(3); }
     return;
   }
@@ -984,6 +1073,10 @@ void RecordingController::startScrollCapture(const SelectionResult& selection) {
     return;
   }
   ScrollCapturer::Config config;
+  config.confirmPartialStop
+      = m_host.indicator
+        && QGuiApplication::platformName() != QLatin1String("offscreen")
+        && QGuiApplication::platformName() != QLatin1String("minimal");
   config.region = selection.mode == SelectionMode::Window
                       ? selection.window.frameGeometry
                       : selection.logicalRect;
@@ -1075,6 +1168,12 @@ void RecordingController::onScrollFinished(const QImage&  image,
                         ? stitcher.saveLongImage(savedPath, &saveError)
                         : Settings::saveImage(savedPath, image, &saveError);
     if (!ok) {
+      if (saveError.isEmpty()) {
+        saveError = i18n::tr(
+                        "Failed to save file. Please check the path and "
+                        "write permissions: %1")
+                        .arg(savedPath);
+      }
       SS_WARN() << "[record] Failed to save scrolling capture:" << saveError;
       savedPath.clear();
     }
@@ -1143,17 +1242,30 @@ void RecordingController::onScrollFinished(const QImage&  image,
     QTextStream(stdout).flush();
   }
 
-  emit scrollCaptured(image, savedPath);
+  // A single still is still useful, but it is not a completed stitch.
+  const bool extended = stitcher.totalDy() > 0;
+  const bool partial  = m_scrollCapturer->isPartial();
+  emit       scrollCaptured(image, savedPath);
 
-  out << "SCROLL ok size=" << fullSize.width() << "x" << fullSize.height()
-      << "\n";
+  if (partial) {
+    const QString warning = i18n::tr(
+        "Only part of the page was captured. Check both ends of the image.");
+    out << "SCROLL_WARN " << warning << "\n";
+    emit notificationRequested(warning);
+  }
+  out << (partial    ? "SCROLL partial size="
+          : extended ? "SCROLL ok size="
+                     : "SCROLL single-frame size=")
+      << fullSize.width() << "x" << fullSize.height() << "\n";
   out << "SCROLL_REPORT " << report << "\n";
   if (!savedPath.isEmpty()) { out << "SAVED " << savedPath << "\n"; }
   out.flush();
 
   if (m_host.isOneShot && m_host.isOneShot() && m_host.options
-      && m_host.options->overlayHoldMs == 0) {
-    QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+      && (m_host.options->scrollCapture
+          || m_host.options->overlayHoldMs == 0)) {
+    const int status = !saveError.isEmpty() ? 4 : partial ? 5 : 0;
+    QTimer::singleShot(0, qApp, [status]() { QCoreApplication::exit(status); });
   }
 }
 

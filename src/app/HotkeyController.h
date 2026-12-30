@@ -56,7 +56,7 @@ public:
   void requestPortal();
   void configurePortal();
 
-  bool hasPortal() const { return m_shortcutPortal != nullptr; }
+  bool hasPortal() const { return false; }
   void setShortcutsDisabled(bool disabled) { m_shortcutsDisabled = disabled; }
   bool isShortcutsDisabled() const { return m_shortcutsDisabled; }
 
@@ -78,7 +78,7 @@ private:
   QPointer<Tray>  m_tray;
   PortalOptions   m_portalOptions;
 
-  std::unique_ptr<GlobalShortcutsPortal> m_shortcutPortal;
+
   bool                                   m_portalRelistPending      = false;
   bool                                   m_firstRunAskPending       = false;
   bool                                   m_portalHotkeyActive       = false;

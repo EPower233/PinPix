@@ -1,3 +1,26 @@
+#ifdef _WIN32
+#include "record/WebcamOverlay.h"
+
+namespace pinpix {
+
+WebcamOverlay::WebcamOverlay(QObject* parent) : QObject(parent) {}
+WebcamOverlay::~WebcamOverlay() = default;
+QVector<WebcamDeviceInfo> WebcamOverlay::listDevices() { return {}; }
+bool WebcamOverlay::start(QString* error) {
+  m_enabled = false;
+  if (error) {
+    *error = QStringLiteral("Webcam capture is unavailable in this Windows build.");
+  }
+  return false;
+}
+void WebcamOverlay::stop() { m_enabled = false; }
+void WebcamOverlay::setOverrideFrame(const QImage&) {}
+QImage WebcamOverlay::latestFrame() const { return {}; }
+void WebcamOverlay::compositeOnto(QImage&) const {}
+
+}  // namespace pinpix
+
+#else
 #include "record/WebcamOverlay.h"
 
 #include "i18n/I18n.h"
@@ -237,3 +260,4 @@ void WebcamOverlay::compositeOnto(QImage& frame) const {
 }
 
 }  // namespace pinpix
+#endif  // _WIN32

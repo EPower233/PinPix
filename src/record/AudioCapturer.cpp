@@ -1,3 +1,31 @@
+#ifdef _WIN32
+#include "record/AudioCapturer.h"
+
+namespace pinpix {
+
+AudioCapturer::AudioCapturer(QObject* parent) : QObject(parent) {}
+AudioCapturer::~AudioCapturer() = default;
+bool AudioCapturer::pactlAvailable() { return false; }
+QVector<AudioSourceInfo> AudioCapturer::listSources() { return {}; }
+QString AudioCapturer::defaultSystemMonitor() { return {}; }
+QString AudioCapturer::defaultMicrophone() { return {}; }
+QStringList AudioCapturer::buildCaptureArgs(const AudioCaptureConfig&,
+                                            const QString&) { return {}; }
+bool AudioCapturer::start(const AudioCaptureConfig&, const QString&,
+                          QString* error) {
+  if (error) {
+    *error = QStringLiteral("Audio capture is unavailable in this Windows build.");
+  }
+  return false;
+}
+bool AudioCapturer::pause() { return false; }
+bool AudioCapturer::resume() { return false; }
+void AudioCapturer::stop() {}
+void AudioCapturer::abort() {}
+
+}  // namespace pinpix
+
+#else
 #include "record/AudioCapturer.h"
 
 #include "i18n/I18n.h"
@@ -335,3 +363,4 @@ void AudioCapturer::abort() {
 }
 
 }  // namespace pinpix
+#endif  // _WIN32

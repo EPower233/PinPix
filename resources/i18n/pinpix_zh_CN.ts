@@ -1052,6 +1052,10 @@ MIT-SHM: %3
         <translation>单击截图 · 拖动移动 · 右键打开快捷菜单</translation>
     </message>
     <message>
+        <source>Click to hide</source>
+        <translation>点击隐藏</translation>
+    </message>
+    <message>
         <source>Click to place %1</source>
         <translation>单击放置%1</translation>
     </message>
@@ -1180,6 +1184,10 @@ MIT-SHM: %3
         <translation>设置默认保存位置和命名规则。另存为时可单独选择路径。</translation>
     </message>
     <message>
+        <source>Confirm</source>
+        <translation>确认</translation>
+    </message>
+    <message>
         <source>Confirm Selection</source>
         <translation>确认选区</translation>
     </message>
@@ -1194,6 +1202,10 @@ MIT-SHM: %3
     <message>
         <source>Continue</source>
         <translation>继续</translation>
+    </message>
+    <message>
+        <source>Continue capture</source>
+        <translation>继续截图</translation>
     </message>
     <message>
         <source>Continuous Refresh Background</source>
@@ -1676,6 +1688,10 @@ KDE 的系统设置里也能给 PinPix 的 capture 动作单独改键。</transl
     <message>
         <source>Discard Unexported Recording</source>
         <translation>放弃未导出的录制</translation>
+    </message>
+    <message>
+        <source>Discard progress and restart here? Press R again</source>
+        <translation>放弃进度并从这里重截？再按 R 或点确认</translation>
     </message>
     <message>
         <source>Display the selection overlay for N milliseconds and exit (for testing/debugging)</source>
@@ -2546,6 +2562,10 @@ KDE 的系统设置里也能给 PinPix 的 capture 动作单独改键。</transl
         <translation>精确调整选区与外观</translation>
     </message>
     <message>
+        <source>Finish Scrolling Capture</source>
+        <translation>结束长截图</translation>
+    </message>
+    <message>
         <source>First frame capture timed out</source>
         <translation>首帧截图超时</translation>
     </message>
@@ -2580,6 +2600,10 @@ KDE 的系统设置里也能给 PinPix 的 capture 动作单独改键。</transl
     <message>
         <source>Flip Vertically</source>
         <translation>垂直翻转</translation>
+    </message>
+    <message>
+        <source>Focus bar · R Reset · Esc Finish</source>
+        <translation>点选工具栏 · R 重置 · Esc 完成</translation>
     </message>
     <message>
         <source>Follow System</source>
@@ -3038,6 +3062,10 @@ Latest snapshot: %5 ms ago</source>
         <translation>常驻托盘</translation>
     </message>
     <message>
+        <source>Keep partial image</source>
+        <translation>仅保留已拼接部分</translation>
+    </message>
+    <message>
         <source>Keeps up to %1 most recent items; total limit for images, layers, and previews is %2.</source>
         <translation>最多保留最近 %1 张，图片、图层及预览合计上限 %2。</translation>
     </message>
@@ -3218,6 +3246,10 @@ Latest snapshot: %5 ms ago</source>
     <message>
         <source>Mask unchanged. Drag out an area with non-zero width and height inside the image.</source>
         <translation>遮挡未更改。请在图像内拖出有宽度和高度的区域。</translation>
+    </message>
+    <message>
+        <source>Match restored · %1 px</source>
+        <translation>已重新对齐 · %1 像素</translation>
     </message>
     <message>
         <source>Max duration reached</source>
@@ -3458,6 +3490,14 @@ Latest snapshot: %5 ms ago</source>
     <message>
         <source>No image</source>
         <translation>没有图像</translation>
+    </message>
+    <message>
+        <source>No space for scroll controls. Select a smaller area or specify --scroll-ms.</source>
+        <translation>没有空间显示长截图浮条。请缩小选区，或用 --scroll-ms 指定时长。</translation>
+    </message>
+    <message>
+        <source>No new rows matched. Only the first frame was captured.</source>
+        <translation>未拼接到新内容，只截到了第一帧。</translation>
     </message>
     <message>
         <source>No obvious email addresses, phone numbers, ID numbers, or avatar regions detected</source>
@@ -3766,6 +3806,10 @@ Screenshots from this session will appear here</source>
     <message>
         <source>Only one local image can be pinned at a time</source>
         <translation>一次只能贴一张本地图片</translation>
+    </message>
+    <message>
+        <source>Only part of the page was captured. Check both ends of the image.</source>
+        <translation>只截取了部分页面，请检查长图的顶部和底部。</translation>
     </message>
     <message>
         <source>Only xsel available (install xclip for persistent images and animated GIFs)</source>
@@ -4286,6 +4330,10 @@ and you can allow, deny, or rebind them on the spot. Your choice is remembered b
     <message>
         <source>Press the capture shortcut again while recording to stop.</source>
         <translation>录制中再按一次截图快捷键即可停止录制。</translation>
+    </message>
+    <message>
+        <source>Preview</source>
+        <translation>预览</translation>
     </message>
     <message>
         <source>Previewing unredacted original · Default copy still includes annotations</source>
@@ -5084,8 +5132,12 @@ MP4：临时文件小得多，适合长时间录制；之后导出 GIF 会多一
         <translation>Script%1.run 失败：%2</translation>
     </message>
     <message>
-        <source>Scroll page · R Reset · Esc Finish</source>
-        <translation>滚动页面 · R重置 · Esc完成</translation>
+        <source>Scroll back to the last match, then scroll slowly</source>
+        <translation>滚回上次对齐的位置，再慢慢滚动</translation>
+    </message>
+    <message>
+        <source>Scroll back to the view shown in the preview</source>
+        <translation>请滚回预览所示的位置</translation>
     </message>
     <message>
         <source>Scroll to zoom, Alt + Scroll for 1% fine-tuning, Ctrl + Scroll to adjust opacity.</source>
@@ -5432,6 +5484,10 @@ MP4：临时文件小得多，适合长时间录制；之后导出 GIF 会多一
         <translation>纵向拼接</translation>
     </message>
     <message>
+        <source>Stitched %1 px</source>
+        <translation>已拼接 %1 像素</translation>
+    </message>
+    <message>
         <source>Stop</source>
         <translation>停止</translation>
     </message>
@@ -5502,10 +5558,6 @@ MP4：临时文件小得多，适合长时间录制；之后导出 GIF 会多一
     <message>
         <source>Takes effect immediately for the tray and newly opened windows.</source>
         <translation>切换后立即生效于托盘与后续打开的界面。</translation>
-    </message>
-    <message>
-        <source>Tall %1px · %2 frames%3</source>
-        <translation>长图 %1px · %2帧%3</translation>
     </message>
     <message>
         <source>Target Language</source>
@@ -5594,6 +5646,14 @@ MP4：临时文件小得多，适合长时间录制；之后导出 GIF 会多一
     <message>
         <source>Text-to-speech component not installed (spd-say / espeak-ng / espeak)</source>
         <translation>系统未安装语音朗读组件（spd-say / espeak-ng / espeak）</translation>
+    </message>
+    <message>
+        <source>The current view is missing from the screenshot.</source>
+        <translation>长截图中缺少当前画面。</translation>
+    </message>
+    <message>
+        <source>The matched part is %1 × %2 px. Scroll back to the last matched view to continue, or keep only this part.</source>
+        <translation>已拼接部分为 %1 × %2 像素。可滚回上次对齐的位置继续截图，或仅保留这部分。</translation>
     </message>
     <message>
         <source>The previous recording has not finished or been exported yet</source>
